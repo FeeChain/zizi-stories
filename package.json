@@ -4,7 +4,7 @@
   "private": true,
   "description": "Android app that turns the characters a child knows into tiny books he can read by himself",
   "scripts": {
-    "test": "node --test tests/",
+    "test": "node --test tests/*.test.cjs",
     "build:android": "python3 android/build.py",
     "build:android:debug": "python3 android/build.py --debug",
     "mock": "python3 dev/mock_ai.py"

@@ -22,7 +22,7 @@ jobs:
       - name: Core tests
         run: |
           node --version
-          node --test tests/
+          node --test tests/*.test.cjs
       - name: Android platform 35 and build-tools
         run: |
           set +o pipefail
