@@ -22,27 +22,27 @@
 
 ## 签名（只需设置一次）
 
-Android 只接受同一把钥匙签名的更新。换了钥匙，旧手机就只能卸载重装，书和字库会丢。所以发布用的是本机的 `signing/development.jks`：它被 `.gitignore` 挡在仓库外面，证书指纹写在 `android/release-cert.sha256`，流水线发布前会核对，对不上就不发布。
+Android 只接受同一把钥匙签名的更新：换了钥匙，旧手机就只能卸载重装，书和字库会丢。正式发布用 `signing/release.jks`。它被 `.gitignore` 挡在仓库外面；它的证书指纹写在 `android/release-cert.sha256`，流水线发布前会核对，对不上就不发布。
 
-在本机的项目目录里运行这两条，把钥匙交给 GitHub Actions：
-
-```sh
-base64 -i signing/development.jks | gh secret set ZIZI_KEYSTORE_BASE64 --repo FeeChain/zizi-stories
-```
+第一次发布前，在你自己的终端里运行。在 Mac 上，密码由脚本随机生成，直接存进登录钥匙串（「zizi-stories release key」），谁都不用输入、记住或看到；在别的系统上由你输入。
 
 ```sh
-gh secret set ZIZI_KEYSTORE_PASSWORD --repo FeeChain/zizi-stories --body android
+JAVA_HOME=<JDK 目录> bash android/make_release_key.sh
 ```
 
-（`android` 是 `android/build.py` 里本地开发钥匙的默认密码。）
+它会生成钥匙，把证书指纹写进 `android/release-cert.sha256`，再把钥匙和密码存进仓库的 Actions secrets（`ZIZI_KEYSTORE_BASE64`、`ZIZI_KEYSTORE_PASSWORD`）。之后提交 `android/release-cert.sha256`。
 
-**把 `signing/development.jks` 另外备份一份**，比如放进加密的 U 盘或密码管理器。丢了它，就再也发不出能覆盖安装的更新。
+- **把 `signing/release.jks` 另外拷一份**（U 盘或网盘）。密码在钥匙串里，跟着 Time Machine 备份；想更保险，可以在「钥匙串访问」里把它抄进密码管理器。GitHub 上的 secrets 只能用、不能取回，钥匙和密码都丢了，就再也发不出能覆盖安装的更新。
+- **GitHub 账号要开两步验证**：钥匙存在 GitHub 上，账号被盗就可能被偷走。
+- Secrets 在网页和日志里都看不到；fork 和别人提的 PR 拿不到它，只有 `main` 上的发布步骤能用。
+- `signing/development.jks` 是本机开发和模拟器用的，`android/build.py` 不设 `ZIZI_KEYSTORE` 时自动用它，不会拿去发布。
+- 别人 fork 后想发布自己的版本：用同一个脚本生成**自己的**钥匙，传入自己的仓库名；再把 `android/AndroidManifest.xml` 里的 `package` 改成自己的，否则它和这里发布的 App 包名相同、签名不同，两个装不到同一台手机上。
 
 ## 失败与重跑
 
 - 测试或打包失败：在 Actions 里打开失败的步骤，修好后更新 PR。
 - 提示没有签名密钥：按上面「签名」设置好，再在 Actions 里 **Re-run all jobs**，或者用 **Run workflow** 选 `main` 重跑。
-- 提示签名证书对不上：说明用错了钥匙，什么也没发布。换回原来的 `development.jks` 再重跑。
+- 提示签名证书对不上：说明 secrets 里的钥匙和 `android/release-cert.sha256` 不是同一把，什么也没发布。用备份的 `release.jks` 重新设置 secrets 再重跑。
 
 普通检查只有仓库读取权限；只有 `main` 上的发布步骤拿到 `contents: write`。PR 不会发布。
 
