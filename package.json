@@ -9,5 +9,8 @@
     "build:android:debug": "python3 android/build.py --debug",
     "mock": "python3 dev/mock_ai.py"
   },
-  "engines": {"node": ">=20"}
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
 }

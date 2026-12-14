@@ -96,4 +96,4 @@ tests/              node:test 测试
 
 ## 许可
 
-AGPL-3.0，见 [LICENSE](LICENSE)。
+MIT，见 [LICENSE](LICENSE)。
