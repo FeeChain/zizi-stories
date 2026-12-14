@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>字字故事</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="view" aria-live="polite"></main>
+  <nav id="tabs" aria-label="主菜单">
+    <button data-tab="shelf">书架</button>
+    <button data-tab="make">编故事</button>
+    <button data-tab="words">字库</button>
+    <button data-tab="art">素材</button>
+    <button data-tab="settings">设置</button>
+  </nav>
+  <div id="reader" hidden></div>
+  <dialog id="sheet"></dialog>
+  <div id="toast" role="status"></div>
+  <input id="file-image" type="file" accept="image/*" hidden>
+  <input id="file-backup" type="file" accept="application/json,.json" hidden>
+  <script src="js/han.js"></script>
+  <script src="js/prompt.js"></script>
+  <script src="js/providers.js"></script>
+  <script src="js/generate.js"></script>
+  <script src="js/compose.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/bridge.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
