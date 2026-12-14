@@ -315,7 +315,7 @@ test('one sentence a page, and the Hong Kong setting is asked for', () => {
   assert.match(P.assetPrompt({kind: 'bg', name: '港铁', prompt: '港铁车厢'}), /香港的场景.*横向/);
   assert.match(P.assetPrompt({kind: 'sticker', name: '小狗', prompt: '黄色小狗'}, {transparent: true}), /透明背景.*alpha/);
   assert.doesNotMatch(P.assetPrompt({kind: 'sticker', name: '小狗', prompt: '黄色小狗'}, {transparent: true}), /白色背景/);
-  assert.match(P.assetPrompt({kind: 'sticker', name: '小狗', prompt: '黄色小狗'}), /纯白色背景/);
+  assert.match(P.assetPrompt({kind: 'sticker', name: '小狗', prompt: '黄色小狗'}), /悬在画面中间.*一整片纯白色.*没有任何阴影/);
   assert.match(system, /明亮、浅一点的颜色/);
   assert.equal(P.assetPrompt({kind: 'bg', name: '家', prompt: '香港的家里。'}), '香港的家里。画面明亮，光线充足，颜色明快。这是香港的场景。一张横向的场景背景图，画面里不要有人物和动物，不要文字。');
   assert.match(P.assetPrompt({kind: 'sticker', name: '小狗', prompt: '黄色小狗。'}, {transparent: true}), /^黄色小狗。光线明亮，颜色明快。画面里只有/);
@@ -338,4 +338,115 @@ test('simplified is the default script; traditional stays available underneath',
   assert.equal(result.report.ok, true);
   assert.deepEqual(result.report.borrowed, ['來', '了']);
   assert.equal(H.check({title: '小猫', pages: [{lines: ['小猫来了。']}]}, {items}).ok, false);
+});
+
+test('Guangzhou: stories, themes and backgrounds; anything else stays Hong Kong', async () => {
+  const gz = P.system('gz');
+  assert.match(gz, /故事发生在广州/);
+  assert.match(gz, /用广州真实的地名/);
+  assert.match(gz, /背景画广州真实的地方/);
+  assert.doesNotMatch(gz, /香港/);
+  assert.match(gz, /每页只写一句话/);
+  assert.equal(P.system('hk'), P.SYSTEM);
+  assert.equal(P.system(undefined), P.SYSTEM);
+  assert.equal(P.system('mars'), P.SYSTEM);
+  assert.match(P.forPaste({items: lib('我'), pages: 4, place: 'gz'}), /故事发生在广州/);
+  assert.match(P.forPaste({items: lib('我'), pages: 4}), /故事发生在香港/);
+  assert.match(P.assetPrompt({kind: 'bg', name: '珠江', prompt: '珠江边'}, {place: 'gz'}), /这是广州的场景。一张横向/);
+  assert.match(P.assetPrompt({kind: 'bg', name: '家', prompt: '家里'}), /这是香港的场景/);
+  assert.ok(G.themes('gz').includes('去喝早茶') && !G.themes('gz').includes('坐叮叮车'));
+  assert.equal(G.themes('hk'), G.THEMES);
+  assert.equal(G.themes(undefined), G.THEMES);
+  let asked = null;
+  const reply = JSON.stringify({title: '我', pages: [{lines: ['我。'], background: null, stickers: []}]});
+  const result = await G.writeStory({chat: async system => { asked = system; return reply; }, items: lib('我'), pages: 1, place: 'gz'});
+  assert.equal(result.report.ok, true);
+  assert.equal(asked, gz);
+  await G.writeStory({chat: async system => { asked = system; return reply; }, items: lib('我'), pages: 1});
+  assert.equal(asked, P.SYSTEM);
+});
+
+test('each app starts with its place and the services that work there; Guangzhou needs one key', () => {
+  const origin = url => new URL(url).origin;
+  assert.deepEqual(Object.keys(P.PLACES).sort(), [...S.PLACES].sort());
+  assert.deepEqual(Object.keys(S.START).sort(), [...S.PLACES].sort());
+  for (const place of S.PLACES) {
+    assert.ok(G.themes(place).length >= 10, place);
+    const start = S.defaults(place);
+    assert.equal(start.place, place);
+    const text = Pr.TEXT_PRESETS.find(p => p.id === start.text.preset), image = Pr.IMAGE_PRESETS.find(p => p.id === start.image.preset);
+    assert.ok(text && image, place);
+    assert.deepEqual([start.text.base, start.text.model], [text.base, text.model], place);
+    assert.deepEqual([start.image.base, start.image.model], [image.base, image.model], place);
+    assert.equal(origin(start.image.base), origin(start.text.base), `${place}: one key for text and pictures`);
+  }
+  const gz = S.defaults('gz');
+  assert.deepEqual([gz.text.preset, gz.text.model, gz.image.preset, gz.image.model], ['qwen', 'qwen3.8-max', 'qwen', 'qwen-image-3.0-pro']);
+  assert.equal(origin(gz.text.base), 'https://dashscope.aliyuncs.com');
+  const chat = Pr.chatRequest(gz.text, 'system', [{role: 'user', content: 'hi'}]);
+  assert.equal(chat.body.enable_thinking, false);
+  assert.deepEqual(chat.body.response_format, {type: 'json_object'});
+  assert.equal(Pr.chatRequest({preset: 'deepseek', base: 'https://api.deepseek.com', model: 'deepseek-chat'}, 's', []).body.enable_thinking, undefined);
+});
+
+test('Qwen pictures go through Model Studio\'s own API and come back as an https link', () => {
+  const config = {preset: 'qwen', base: 'https://dashscope.aliyuncs.com/api/v1', model: 'qwen-image-x'};
+  const bg = Pr.imageRequest(config, '珠江边', 'bg'), sticker = Pr.imageRequest(config, '小狗', 'sticker');
+  assert.equal(bg.url, 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation');
+  assert.equal(bg.auth, 'bearer');
+  assert.deepEqual(bg.body.input.messages, [{role: 'user', content: [{text: '珠江边'}]}]);
+  assert.deepEqual(bg.body.parameters, {size: '1472*1104', n: 1, watermark: false, prompt_extend: false});
+  assert.equal(sticker.body.parameters.size, '1024*1024');
+  assert.equal(sticker.body.model, 'qwen-image-x');
+  assert.equal(Pr.transparentStickers(Pr.preset(Pr.IMAGE_PRESETS, 'qwen')), false);
+  const link = 'https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/a.png?Expires=1&Signature=x';
+  const ok = {output: {choices: [{finish_reason: 'stop', message: {role: 'assistant', content: [{image: link}]}}]}, usage: {image_count: 1}};
+  assert.deepEqual(Pr.imageResult(200, JSON.stringify(ok)), {url: link});
+  const plain = {output: {choices: [{finish_reason: 'stop', message: {content: [{image: 'http://example.com/a.png'}]}}]}};
+  assert.throws(() => Pr.imageResult(200, JSON.stringify(plain)), /没有返回图片/);
+  const refused = {output: {choices: [{finish_reason: 'content_filter', message: {content: []}}]}};
+  assert.throws(() => Pr.imageResult(200, JSON.stringify(refused)), /没有画这张图（content_filter）/);
+  assert.throws(() => Pr.imageResult(400, JSON.stringify({code: 'DataInspectionFailed', message: 'Input data may contain inappropriate content.'})), /AI 服务返回错误（400）。Input data may contain inappropriate/);
+  assert.throws(() => Pr.imageResult(401, JSON.stringify({code: 'InvalidApiKey', message: 'Invalid API-key provided.'})), /Key 无效/);
+});
+
+test('the Hong Kong app is the default; old settings and backups stay Hong Kong', async () => {
+  assert.deepEqual(require('../app/www/js/edition.js'), {id: 'hk', name: '字字故事'});
+  assert.deepEqual(S.DEFAULTS, S.defaults('hk'));
+  assert.deepEqual(S.defaults(undefined), S.defaults('hk'));
+  assert.equal(S.defaults('hk').text.preset, 'gemini');
+  const fresh = S.create(S.memory());
+  assert.equal((await fresh.settings()).place, 'hk');
+  await fresh.saveSettings({...(await fresh.settings()), place: 'gz'});
+  assert.equal((await fresh.settings()).place, 'gz');
+  const backend = S.memory();
+  await backend.put('settings', {id: 'main', keyPolicy: 'saved', reader: {textPosition: 'above'}});
+  assert.equal((await S.create(backend).settings()).place, 'hk');
+  await backend.put('settings', {id: 'main', place: 'mars'});
+  assert.equal((await S.create(backend).settings()).place, 'hk');
+  const backup = place => ({format: 'zizi-stories-backup', version: 1, items: lib('我'), assets: [], stories: [], settings: {...(place ? {place} : {}), reader: {textPosition: 'below'}}});
+  for (const [place, expected] of [[undefined, 'hk'], ['gz', 'gz'], ['mars', 'hk']]) {
+    const store = S.create(S.memory());
+    await store.importAll(backup(place));
+    assert.equal((await store.settings()).place, expected, String(place));
+  }
+});
+
+test('the version under Settings is the app version', () => {
+  const fs = require('node:fs'), path = require('node:path');
+  const manifest = fs.readFileSync(path.join(__dirname, '../android/AndroidManifest.xml'), 'utf8').match(/android:versionName="([^"]+)"/)[1];
+  assert.ok(fs.readFileSync(path.join(__dirname, '../app/www/js/app.js'), 'utf8').includes(`const VERSION = '${manifest}';`));
+});
+
+test('a busy picture service is asked again, waiting longer each time, then the answer is passed on', async () => {
+  const run = async statuses => {
+    const waits = [], told = [], left = [...statuses];
+    const response = await Pr.whileBusy(async () => ({status: left.shift(), text: '{}'}), {sleep: async ms => { waits.push(ms); }, onWait: ms => told.push(ms)});
+    return {status: response.status, waits, told, sent: statuses.length - left.length};
+  };
+  assert.deepEqual(await run([200]), {status: 200, waits: [], told: [], sent: 1});
+  assert.deepEqual(await run([429, 429, 200]), {status: 200, waits: [8000, 15000], told: [8000, 15000], sent: 3});
+  assert.deepEqual(await run([429, 500]), {status: 500, waits: [8000], told: [8000], sent: 2});
+  const gaveUp = await run([429, 429, 429, 429, 429, 429]);
+  assert.deepEqual([gaveUp.status, gaveUp.sent, gaveUp.waits], [429, 5, [8000, 15000, 30000, 45000]]);
 });

@@ -3,14 +3,27 @@
 
   JAVA_HOME=... ANDROID_SDK_ROOT=... python3 android/build.py           # normal build
   JAVA_HOME=... ANDROID_SDK_ROOT=... python3 android/build.py --debug   # debuggable, may call a mock AI on the dev computer
+  ... python3 android/build.py --edition gz [--debug]                   # the Guangzhou app (Qwen) instead of Hong Kong
+
+Two apps come from the same code. Each has its own app id and name, so they install side by side and an
+update of one never replaces the other. Both are signed with the same key.
 """
 from pathlib import Path
 import hashlib, json, os, re, shutil, subprocess, sys, zipfile
 
 project = Path(__file__).resolve().parent
 root = project.parent
-debug = '--debug' in sys.argv[1:]
-build = root / 'build' / ('android-debug' if debug else 'android')
+EDITIONS = {
+    'hk': {'package': 'app.zizistories', 'name': '字字故事', 'file': 'zizi-stories'},
+    'gz': {'package': 'app.zizistories.guangzhou', 'name': '字字故事·广州', 'file': 'zizi-stories-guangzhou'},
+}
+args = sys.argv[1:]
+debug = '--debug' in args
+edition_id = args[args.index('--edition') + 1] if '--edition' in args and args.index('--edition') + 1 < len(args) else 'hk'
+if edition_id not in EDITIONS:
+    raise SystemExit('--edition is hk or gz.')
+edition = EDITIONS[edition_id]
+build = root / 'build' / ('android' + ('-debug' if debug else '') + ('' if edition_id == 'hk' else '-' + edition_id))
 env = os.environ.copy()
 
 
@@ -33,11 +46,17 @@ if build.exists():
     shutil.rmtree(build)
 build.mkdir(parents=True)
 shutil.copytree(root / 'app/www', build / 'assets/www')
+# The page learns which app it is from js/edition.js (app/www keeps the Hong Kong one for the browser).
+(build / 'assets/www/js/edition.js').write_text(
+    "'use strict';\nconst ZEdition = %s;\n" % json.dumps({'id': edition_id, 'name': edition['name']}, ensure_ascii=False), encoding='utf-8')
 shutil.copytree(project / 'res', build / 'res')
 manifest = (project / 'AndroidManifest.xml').read_text(encoding='utf-8')
 if debug:
     # Lets the debug build reach dev/mock_ai.py at http://10.0.2.2 from the emulator.
     manifest = manifest.replace('android:usesCleartextTraffic="false"', 'android:usesCleartextTraffic="true"')
+if 'android:label="字字故事"' not in manifest:
+    raise SystemExit('AndroidManifest.xml should name the app 字字故事.')
+manifest = manifest.replace('android:label="字字故事"', 'android:label="%s"' % edition['name'])
 (build / 'AndroidManifest.xml').write_text(manifest, encoding='utf-8')
 
 
@@ -48,6 +67,9 @@ def run(command):
 run([bt / 'aapt2', 'compile', '--dir', build / 'res', '-o', build / 'resources.zip'])
 link = [bt / 'aapt2', 'link', '-o', build / 'unsigned.apk', '--manifest', build / 'AndroidManifest.xml', '-I', android,
         '--java', build / 'generated', '-A', build / 'assets', build / 'resources.zip']
+if edition['package'] != 'app.zizistories':
+    # The Java code keeps its package; only the installed app id changes.
+    link[2:2] = ['--rename-manifest-package', edition['package'], '--custom-package', 'app.zizistories']
 if debug:
     link.insert(2, '--debug-mode')
 run(link)
@@ -83,10 +105,10 @@ else:
              '-dname', 'CN=Zizi Stories Development, O=Local Development'])
         keystore.chmod(0o600)
 version = re.search(r'android:versionName="([^"]+)"', manifest).group(1)
-output = build / ('zizi-stories-%s%s.apk' % (version, '-debug' if debug else ''))
+output = build / ('%s-%s%s.apk' % (edition['file'], version, '-debug' if debug else ''))
 run([bt / 'apksigner', 'sign', '--ks', keystore, '--ks-key-alias', alias, '--ks-pass', 'env:ZIZI_KEYSTORE_PASSWORD',
      '--key-pass', 'env:ZIZI_KEYSTORE_PASSWORD', '--out', output, build / 'aligned.apk'])
 run([bt / 'apksigner', 'verify', output])
 run([bt / 'zipalign', '-c', '-p', '4', output])
 digest = hashlib.sha256(output.read_bytes()).hexdigest()
-print(json.dumps({'apk': str(output), 'bytes': output.stat().st_size, 'sha256': digest}))
+print(json.dumps({'edition': edition_id, 'package': edition['package'], 'apk': str(output), 'bytes': output.stat().st_size, 'sha256': digest}, ensure_ascii=False))

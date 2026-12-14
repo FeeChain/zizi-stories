@@ -1,23 +1,35 @@
 'use strict';
 /* Everything stays on the phone: the word library, the asset library, books and settings. */
-const ZStore = (() => {
+const ZStore = ((E) => {
   const STORES = ['items', 'stories', 'assets', 'settings'];
   const IMAGE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
   const ID = /^[A-Za-z0-9_-]{1,64}$/;
   const SIZES = ['large', 'medium', 'small'];
+  const PLACES = ['hk', 'gz'];
 
-  const DEFAULTS = {
+  /* What each app starts with: where the stories happen (ZPrompt.PLACES) and the AI services that work
+     there (the matching ZProviders presets). One key covers text and pictures in both. */
+  const START = {
+    // Gemini draws transparent stickers.
+    hk: {place: 'hk',
+      text: {preset: 'gemini', base: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-flash-latest'},
+      image: {preset: 'gemini', base: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-nano-banana-3', size: '1024x1024'}},
+    // Gemini is not offered in mainland China; Qwen is, without a VPN. Qwen's best models.
+    gz: {place: 'gz',
+      text: {preset: 'qwen', base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen3.8-max'},
+      image: {preset: 'qwen', base: 'https://dashscope.aliyuncs.com/api/v1', model: 'qwen-image-3.0-pro', size: '1024x1024'}},
+  };
+  const defaults = edition => ({
     id: 'main',
     // Public build placeholder: 'once' | 'session' join 'saved' when the app is shared with other families.
     keyPolicy: 'saved',
-    // Gemini for both: one key, and its image model draws transparent stickers.
-    text: {preset: 'gemini', base: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-flash-latest'},
-    image: {preset: 'gemini', base: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-nano-banana-3', size: '1024x1024'},
+    ...(START[edition] || START.hk),
     // script: the characters the child reads. Version 1 is simplified only; 'hant' (traditional) is kept
     // as a placeholder for later and is not offered in the app.
     make: {script: 'hans', targetMode: 'random', count: 2, pages: 6, themeMode: 'random', theme: '', textMode: 'auto', imageMode: 'auto'},
     reader: {textPosition: 'below'},
-  };
+  });
+  const DEFAULTS = defaults(E && E.id);
 
   function memory() {
     const data = Object.fromEntries(STORES.map(s => [s, new Map()]));
@@ -109,7 +121,11 @@ const ZStore = (() => {
       putAsset: asset => backend.put('assets', asset),
       removeAsset: id => backend.del('assets', id),
 
-      async settings() { return merge(DEFAULTS, await backend.get('settings', 'main')); },
+      async settings() {
+        const out = merge(DEFAULTS, await backend.get('settings', 'main'));
+        if (!PLACES.includes(out.place)) out.place = DEFAULTS.place;
+        return out;
+      },
       async saveSettings(settings) { await backend.put('settings', {...settings, id: 'main'}); },
 
       async exportAll() {
@@ -159,6 +175,7 @@ const ZStore = (() => {
       })),
     }));
     const settings = raw.settings && typeof raw.settings === 'object' ? merge(DEFAULTS, {
+      place: PLACES.includes(raw.settings.place) ? raw.settings.place : 'hk', // older backups: Hong Kong
       text: pick(raw.settings.text, ['preset', 'base', 'model']), image: pick(raw.settings.image, ['preset', 'base', 'model', 'size']),
       make: pick(raw.settings.make, ['script', 'targetMode', 'themeMode', 'theme', 'textMode', 'imageMode', 'count', 'pages']), reader: pick(raw.settings.reader, ['textPosition']),
     }) : null;
@@ -174,6 +191,6 @@ const ZStore = (() => {
     return out;
   }
 
-  return {DEFAULTS, IMAGE, memory, indexed, create, makeId, merge};
-})();
+  return {DEFAULTS, START, PLACES, defaults, IMAGE, memory, indexed, create, makeId, merge};
+})(typeof ZEdition !== 'undefined' ? ZEdition : null);
 if (typeof module !== 'undefined') module.exports = ZStore;

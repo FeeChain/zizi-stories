@@ -2,7 +2,8 @@
 /* Screens. Every value that came from the library, the AI or a backup is escaped before it
    reaches innerHTML. */
 (() => {
-  const H = ZHan, P = ZPrompt, Pr = ZProviders, G = ZGenerate, C = ZCompose, St = ZStore, B = ZBridge;
+  const H = ZHan, P = ZPrompt, Pr = ZProviders, G = ZGenerate, C = ZCompose, St = ZStore, B = ZBridge, E = ZEdition;
+  const VERSION = '0.2.0'; // android/bump_version.py keeps this equal to the app version.
   const $ = selector => document.querySelector(selector);
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 
@@ -22,6 +23,8 @@
   // The script the child reads; the text and the 万能字 follow it. Version 1: simplified only, whatever
   // an earlier build may have saved; traditional comes back with its own setting later.
   const script = () => 'hans';
+  // Where the stories happen: the app's own place unless the parent changed it in 「设置」.
+  const place = () => state.settings.place || 'hk';
   const textLang = () => script() === 'hans' ? 'zh-Hans' : 'zh-HK';
   const seg = (path, options, value, number = false) => `<div class="seg">${options.map(([v, label]) =>
     `<button data-action="set" data-path="${esc(path)}" data-value="${esc(v)}"${number ? ' data-number="1"' : ''} class="${String(v) === String(value) ? 'on' : ''}">${esc(label)}</button>`).join('')}</div>`;
@@ -114,7 +117,7 @@
     return bar('编故事') + `
       <section class="card"><h2>这次要练的字</h2>${seg('make.targetMode', [['random', '随机'], ['pick', '自己挑'], ['none', '不指定']], m.targetMode)}${targets}</section>
       <section class="card"><h2>主题</h2>${seg('make.themeMode', [['random', '随机'], ['custom', '自己写']], m.themeMode)}
-        ${m.themeMode === 'custom' ? `<input class="field" data-setting="make.theme" value="${esc(m.theme)}" placeholder="比如：坐港铁去海洋公园" maxlength="60">` : ''}</section>
+        ${m.themeMode === 'custom' ? `<input class="field" data-setting="make.theme" value="${esc(m.theme)}" placeholder="${place() === 'gz' ? '比如：坐地铁去动物园' : '比如：坐港铁去海洋公园'}" maxlength="60">` : ''}</section>
       <section class="card"><h2>页数</h2>${seg('make.pages', [[4, '4'], [5, '5'], [6, '6'], [7, '7'], [8, '8']], m.pages, true)}</section>
       <section class="card"><h2>文字</h2>${seg('make.textMode', [['auto', '自动生成'], ['paste', '复制粘贴']], m.textMode)}${textNote}</section>
       <section class="card"><h2>新素材的图</h2>${seg('make.imageMode', [['auto', '自动生成'], ['later', '之后自己补']], m.imageMode)}${imageNote}</section>
@@ -249,6 +252,8 @@
   function viewSettings() {
     const t = state.settings.text, im = state.settings.image;
     return bar('设置') + `
+      <section class="card"><h2>故事发生在</h2>${seg('place', St.PLACES.map(id => [id, P.PLACES[id].name]), place())}
+        <p class="hint">故事和背景图按这个地方来写、来画。在内地用，「文字 AI」和「图片 AI」都选「通义千问」，不用翻墙。</p></section>
       <section class="card"><h2>文字 AI</h2>
         <label class="field-label">服务${select('text.preset', Pr.TEXT_PRESETS.map(p => [p.id, p.name]), t.preset)}</label>
         <label class="field-label">地址<input class="field" data-setting="text.base" value="${esc(t.base)}" inputmode="url" autocapitalize="off" spellcheck="false"></label>
@@ -260,7 +265,7 @@
         <label class="field-label">服务${select('image.preset', Pr.IMAGE_PRESETS.map(p => [p.id, p.name]), im.preset)}</label>
         <label class="field-label">地址<input class="field" data-setting="image.base" value="${esc(im.base)}" inputmode="url" autocapitalize="off" spellcheck="false"></label>
         <label class="field-label">模型<input class="field" data-setting="image.model" value="${esc(im.model)}" placeholder="在服务商控制台里查看模型名" autocapitalize="off" spellcheck="false"></label>
-        ${Pr.preset(Pr.IMAGE_PRESETS, im.preset).protocol === 'gemini' ? '' : `<label class="field-label">尺寸${select('image.size', [['1024x1024', '1024×1024'], ['1536x1024', '1536×1024'], ['2048x2048', '2048×2048']], im.size)}</label>`}
+        ${['gemini', 'dashscope'].includes(Pr.preset(Pr.IMAGE_PRESETS, im.preset).protocol) ? '' : `<label class="field-label">尺寸${select('image.size', [['1024x1024', '1024×1024'], ['1536x1024', '1536×1024'], ['2048x2048', '2048×2048']], im.size)}</label>`}
         ${keyBlock('image')}
       </section>
       <section class="card"><h2>阅读</h2><p class="hint">字放在图片的</p>${seg('reader.textPosition', [['below', '下面'], ['above', '上面']], state.settings.reader.textPosition)}</section>
@@ -268,7 +273,7 @@
         <p class="hint">卸载 App 会删掉手机里的字库、素材和书。换手机或重装之前，先导出一份。</p>
         <div class="row"><button data-action="export">导出备份</button><button data-action="import">从备份恢复</button></div>
       </section>
-      <p class="about">字字故事 0.1.0<br>Key 加密保存在这台手机里，只会发给你填写的服务地址。</p>`;
+      <p class="about">${esc(E.name)} ${VERSION}<br>Key 加密保存在这台手机里，只会发给你填写的服务地址。</p>`;
   }
 
   const VIEWS = {shelf: viewShelf, make: viewMake, words: viewWords, art: viewArt, settings: viewSettings};
@@ -370,12 +375,12 @@
     return C.page(bg, stickers);
   }
 
-  async function drawAsset(asset) {
+  async function drawAsset(asset, onWait = () => {}) {
     // Stickers from a model that draws real transparency need no cutting; prepareSticker leaves an
     // already transparent picture alone and cuts a white backdrop away otherwise.
     const transparent = asset.kind === 'sticker' && Pr.transparentStickers(state.settings.image);
-    const request = Pr.imageRequest(state.settings.image, P.assetPrompt(asset, {transparent}), asset.kind);
-    const response = await B.request({slot: 'image', ...request});
+    const request = Pr.imageRequest(state.settings.image, P.assetPrompt(asset, {transparent, place: place()}), asset.kind);
+    const response = await Pr.whileBusy(() => B.request({slot: 'image', ...request}), {onWait});
     const out = Pr.imageResult(response.status, response.text);
     let src, objectUrl = null;
     if (out.b64) src = `data:${out.mime || 'image/png'};base64,${out.b64}`;
@@ -403,7 +408,7 @@
     if (m.targetMode === 'pick') targets = [...state.make.picked].filter(t => learning.includes(t));
     else if (m.targetMode === 'random') targets = G.pick(learning, Number(m.count) || 2);
     const custom = m.themeMode === 'custom' && m.theme.trim();
-    return {targets, theme: custom || G.pick(G.THEMES, 1)[0], randomTheme: !custom, pages: Number(m.pages) || 6, textMode: m.textMode, imageMode: m.imageMode};
+    return {targets, theme: custom || G.pick(G.themes(place()), 1)[0], randomTheme: !custom, pages: Number(m.pages) || 6, textMode: m.textMode, imageMode: m.imageMode};
   }
 
   function log(line) {
@@ -423,7 +428,7 @@
     state.make.log = [];
     if (options.textMode === 'paste') {
       state.make.paste = {options, input: '', report: null, loose: null, story: null,
-        prompt: P.forPaste({items: state.items, targets: options.targets, theme: options.theme, pages: options.pages, assets: state.assets, previous: options.previous, script: script()})};
+        prompt: P.forPaste({items: state.items, targets: options.targets, theme: options.theme, pages: options.pages, assets: state.assets, previous: options.previous, script: script(), place: place()})};
       go('make');
       return;
     }
@@ -432,7 +437,7 @@
     go('make');
     log(`这次要练：${options.targets.join('、') || '不指定'}；主题：${options.theme}`);
     try {
-      const result = await G.writeStory({chat, items: state.items, targets: options.targets, theme: options.theme, pages: options.pages, assets: state.assets, previous: options.previous, script: script(), onProgress: log});
+      const result = await G.writeStory({chat, items: state.items, targets: options.targets, theme: options.theme, pages: options.pages, assets: state.assets, previous: options.previous, script: script(), place: place(), onProgress: log});
       if (result.report.ok) showDraft(result.story, result.report, options);
       else { state.make.failure = {result, options}; log('试了几稿，还没有完全只用字库里的字。'); }
     } catch (error) {
@@ -461,7 +466,8 @@
         const worker = async () => {
           while (next < fresh.length) {
             const asset = fresh[next++];
-            try { await drawAsset(asset); await state.store.putAsset(asset); log(`画好了「${asset.name}」（${++done}/${fresh.length}）`); }
+            const busy = ms => log(`图片服务有点忙，${Math.round(ms / 1000)} 秒后再画「${asset.name}」……`);
+            try { await drawAsset(asset, busy); await state.store.putAsset(asset); log(`画好了「${asset.name}」（${++done}/${fresh.length}）`); }
             catch (error) { done++; log(`「${asset.name}」没画成：${error.message}`); }
           }
         };
@@ -494,7 +500,7 @@
     const book = state.reader.book;
     const options = {...state.reader.options, previous: {title: book.title, lines: book.pages.flatMap(p => p.lines)}};
     closeReader();
-    if (options.randomTheme) options.theme = G.pick(G.THEMES, 1)[0];
+    if (options.randomTheme) options.theme = G.pick(G.themes(place()), 1)[0];
     startMake(options);
   }
 
@@ -525,7 +531,9 @@
     const [group, key] = path.split('.');
     const value = number ? Number(raw) : raw;
     const settings = state.settings;
-    if (path === 'text.preset') {
+    if (path === 'place') {
+      settings.place = St.PLACES.includes(value) ? value : 'hk';
+    } else if (path === 'text.preset') {
       const p = Pr.preset(Pr.TEXT_PRESETS, value);
       settings.text = {preset: p.id, base: p.base, model: p.model};
     } else if (path === 'image.preset') {
@@ -662,7 +670,7 @@
     async 'word-delete'(el) { await state.store.removeItem(el.dataset.id); closeSheet(); await reload(); render(); },
 
     'art-kind': el => { state.artKind = el.dataset.value; render(); },
-    async 'art-copy'(el) { const asset = state.assets.find(a => a.id === el.dataset.id); toast(await B.copy(P.assetPrompt(asset, {transparent: asset.kind === 'sticker' && Pr.transparentStickers(state.settings.image)})) ? '已复制描述，拿去生成图片后再导入' : '复制失败'); },
+    async 'art-copy'(el) { const asset = state.assets.find(a => a.id === el.dataset.id); toast(await B.copy(P.assetPrompt(asset, {transparent: asset.kind === 'sticker' && Pr.transparentStickers(state.settings.image), place: place()})) ? '已复制描述，拿去生成图片后再导入' : '复制失败'); },
     'art-import': el => { closeSheet(); state.importTarget = el.dataset.id; $('#file-image').click(); },
     async 'art-draw'(el) {
       const asset = state.assets.find(a => a.id === el.dataset.id);
@@ -748,13 +756,16 @@
     },
 
     async 'save-key'(el) {
-      const slot = el.dataset.slot, input = $(`#key-${slot}`);
-      const error = B.setKey(slot, state.settings[slot].base, input.value);
+      const slot = el.dataset.slot, input = $(`#key-${slot}`), value = input.value;
       input.value = '';
+      const error = B.setKey(slot, state.settings[slot].base, value);
       if (error) { toast(error); return; }
+      // Text and image at the same service (Gemini, Qwen) use one key: fill the other box too while it is empty.
+      const other = slot === 'text' ? 'image' : 'text', here = origin(state.settings[slot].base);
+      const both = !state.keys[other] && here && origin(state.settings[other].base) === here && !B.setKey(other, state.settings[other].base, value);
       state.keys = B.keyInfo();
       render();
-      toast('Key 已保存');
+      toast(both ? 'Key 已保存，文字和图片都用这个 Key' : 'Key 已保存');
     },
     async 'delete-key'(el) {
       if (!await ask('删除这个 Key？之后需要重新填写。', '删除', true)) return;

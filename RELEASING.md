@@ -2,6 +2,8 @@
 
 日常修改开 PR，`android-pipeline` 自动跑核心测试，并试着打包一次 APK。这次打包用的是一次性的签名，不会公开。
 
+同一套代码发布两个独立的 App，各有自己的 Release：`v<版本>` 是「字字故事」（香港，Gemini），`guangzhou-v<版本>` 是「字字故事·广州」（通义千问）。包名不同，互不覆盖；「Latest」永远指向香港版。
+
 合入 `main` 后，同一套流程会对合并后的提交再跑一次。如果当前版本还没有发布，就用正式签名打包，确认签名证书和手机上已经装的一样，再上传到 GitHub Release，下载回来核对 SHA-256。带 `-preview`、`-alpha`、`-beta`、`-rc` 的版本标记为预览版。
 
 ## 发布一次更新
@@ -10,10 +12,10 @@
 2. 只用这条命令改版本号和更新说明：
 
    ```sh
-   python3 android/bump_version.py 0.2.0 --note "用户会看到的变化"
+   python3 android/bump_version.py 0.2.0 --note "用户会看到的变化" --gz-note "广州版用户会看到的变化"
    ```
 
-   可以写多条 `--note`。版本号只存在 `android/AndroidManifest.xml`（`versionName`，`versionCode` 自动加一），会同步到 `package.json`；说明写在 `android/notes/<版本>.md`，后面自动附上 `android/notes/INSTALL.md` 里的安装说明。
+   可以写多条 `--note` 和 `--gz-note`；不写 `--gz-note` 时，广州版用同样的说明。广州版的说明写在 `android/notes/guangzhou/<版本>.md`，附上 `android/notes/INSTALL-guangzhou.md`。版本号只存在 `android/AndroidManifest.xml`（`versionName`，`versionCode` 自动加一），会同步到 `package.json`；说明写在 `android/notes/<版本>.md`，后面自动附上 `android/notes/INSTALL.md` 里的安装说明。
 
 3. 提交 PR，等检查通过后合入 `main`。
 4. 在 [Actions](https://github.com/FeeChain/zizi-stories/actions/workflows/pipeline.yml) 看结果；安装包出现在 [Releases](https://github.com/FeeChain/zizi-stories/releases)。
@@ -36,7 +38,8 @@ JAVA_HOME=<JDK 目录> bash android/make_release_key.sh
 - **GitHub 账号要开两步验证**：钥匙存在 GitHub 上，账号被盗就可能被偷走。
 - Secrets 在网页和日志里都看不到；fork 和别人提的 PR 拿不到它，只有 `main` 上的发布步骤能用。
 - `signing/development.jks` 是本机开发和模拟器用的，`android/build.py` 不设 `ZIZI_KEYSTORE` 时自动用它，不会拿去发布。
-- 别人 fork 后想发布自己的版本：用同一个脚本生成**自己的**钥匙，传入自己的仓库名；再把 `android/AndroidManifest.xml` 里的 `package` 改成自己的，否则它和这里发布的 App 包名相同、签名不同，两个装不到同一台手机上。
+- 两个 App 用同一把钥匙签名，流水线分别核对。
+- 别人 fork 后想发布自己的版本：用同一个脚本生成**自己的**钥匙，传入自己的仓库名；再把 `android/AndroidManifest.xml` 里的 `package` 和 `android/build.py` 里广州版的包名改成自己的，否则它和这里发布的 App 包名相同、签名不同，两个装不到同一台手机上。
 
 ## 失败与重跑
 

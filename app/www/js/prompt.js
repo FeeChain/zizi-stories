@@ -1,7 +1,25 @@
 'use strict';
 /* What the text model is asked, and how its answer is read back. */
 const ZPrompt = ((H) => {
-  const SYSTEM = `你在给一个刚开始认字的小朋友写「自己读」的小书。他认识的字很少，书里的每一个字他都要自己读出来，所以用字必须非常严格。
+  /* Where the stories happen: the daily life the text model writes about and the places the
+     backgrounds show. Hong Kong for us; Guangzhou for a friend's family. */
+  const PLACES = {
+    hk: {
+      name: '香港',
+      life: '故事发生在香港，是香港小朋友熟悉的日常：坐港铁、坐巴士、坐叮叮车、去茶餐厅、去公园、去海滩、去爬山、在家里……不要写内地才有的地方和事物。',
+      scenes: '背景画香港的地方：香港的街道、港铁车厢和月台、巴士上、叮叮车、茶餐厅、公园、海滩、山上的小路、香港的家里……不要出现内地的地标和街景。',
+      scene: '这是香港的场景。',
+    },
+    gz: {
+      name: '广州',
+      life: '故事发生在广州，是广州小朋友熟悉的日常：坐地铁、坐公交车、去喝早茶、去菜市场、去公园、在珠江边散步、看广州塔、逛花市、在家里……需要地名时，用广州真实的地名。',
+      scenes: '背景画广州真实的地方：广州的街道和骑楼、地铁车厢和站台、公交车上、早茶酒楼、菜市场、公园、珠江边、小区、广州的家里……',
+      scene: '这是广州的场景。',
+    },
+  };
+  const placeOf = place => PLACES[place] ? PLACES[place] : PLACES.hk;
+
+  const system = place => `你在给一个刚开始认字的小朋友写「自己读」的小书。他认识的字很少，书里的每一个字他都要自己读出来，所以用字必须非常严格。
 
 【用字规则（最重要）】
 1. 书名和正文只能用【可用的字】里的单字，以及【可用的词】里的词。不能出现任何别的汉字。
@@ -13,13 +31,13 @@ const ZPrompt = ((H) => {
 【内容】
 - 每页只写一句话，不超过 12 个字。句子中间可以有逗号，但一页里不能有两句（「看！小狗来了。」算两句）。
 - 用书面语，不用粤语口语。
-- 故事发生在香港，是香港小朋友熟悉的日常：坐港铁、坐巴士、坐叮叮车、去茶餐厅、去公园、去海滩、去爬山、在家里……不要写内地才有的地方和事物。
+- ${placeOf(place).life}
 - 要具体、有画面：谁、在哪里、做什么、说什么。可以非常简单，比如「你是谁？」「小狗来了。」。
 - 不讲道理，不说教，不抽象。好玩一点：问答、重复、小小的意外都可以，一页接一页地讲下去。
 
 【画面】
 每页配一个画面，由一张背景和 0–3 张贴纸叠起来。贴纸是透明底的单个角色或物品。
-- 优先用【素材库】里已有的素材，写它的 id。
+- 人物和物品优先用【素材库】里已有的素材，写它的 id。背景要配合这次的主题：旧背景对不上主题就新建，不要为了用旧素材改主题。
 - 没有合适的就新建：写一个新标识（如 "n1"）、名字和画面描述。描述只写长什么样（颜色、样子、表情），不写画风。画面描述不受用字规则限制。
 - 给小朋友看，画面要明亮：角色和物品挑明亮、浅一点的颜色（比如浅棕色的熊、黄色的小鸭、红色的皮球、浅蓝色的碗），少用黑色、深棕色这类暗色；场景要光线充足、亮堂堂的。
 - 同一个角色在整本书里用同一个素材；新建的素材在后面几页继续用同一个新标识。
@@ -27,11 +45,12 @@ const ZPrompt = ((H) => {
 - 每张贴纸都写 size，按真实的大小：人和大动物写 "large"；猫、狗、小熊这类小动物写 "medium"；鸟、皮球、杯子这类小东西写 "small"。
 - 在树上、天上、墙上这类高处的贴纸，加 "high":true；站在地上的不用写。
 - 画面要和这一页的字对得上，不需要画出动作。
-- 背景画香港的地方：香港的街道、港铁车厢和月台、巴士上、叮叮车、茶餐厅、公园、海滩、山上的小路、香港的家里……不要出现内地的地标和街景。
+- ${placeOf(place).scenes}
 
 【只输出 JSON】不要任何解释，不要 markdown：
 {"title":"书名","pages":[{"lines":["这一页的一句话"],"background":{"id":"已有背景的id"},"stickers":[{"id":"已有贴纸的id","at":"left","size":"large"},{"new":"n1","name":"名字","prompt":"画面描述","at":"right","size":"medium"}]}]}
 新建背景：{"new":"b1","name":"名字","prompt":"画面描述"}。不需要背景时写 null。`;
+  const SYSTEM = system('hk');
 
   function itemTexts(items) { return items.map(item => typeof item === 'string' ? item : item.text); }
 
@@ -59,7 +78,7 @@ const ZPrompt = ((H) => {
   }
 
   function forPaste(options) {
-    return `${SYSTEM}\n\n${request(options)}`;
+    return `${system(options.place)}\n\n${request(options)}`;
   }
 
   function problemLines(problems) {
@@ -124,15 +143,17 @@ const ZPrompt = ((H) => {
   /* The picture request for one asset. No style words: the style is left to the model on purpose.
      transparent: only for a model that really draws an alpha channel; others get a white backdrop. */
   // Brightness words only: 「鲜艳」 or a mention of night changed the style or the time of day in tests.
-  function assetPrompt(asset, {transparent = false} = {}) {
+  // On white, 「悬在画面中间」 and 「没有任何阴影」 matter: with only 「没有影子」 Qwen's models still drew a
+  // shadow under the feet, and the cutout keeps a shadow as a grey patch.
+  function assetPrompt(asset, {transparent = false, place = 'hk'} = {}) {
     const base = (asset.prompt || asset.name || '').trim().replace(/[。.\s]+$/, '');
-    if (asset.kind === 'bg') return `${base}。画面明亮，光线充足，颜色明快。这是香港的场景。一张横向的场景背景图，画面里不要有人物和动物，不要文字。`;
+    if (asset.kind === 'bg') return `${base}。画面明亮，光线充足，颜色明快。${placeOf(place).scene}一张横向的场景背景图，画面里不要有人物和动物，不要文字。`;
     const only = `${base}。光线明亮，颜色明快。画面里只有这一个「${asset.name}」，完整、正面`;
     return transparent
       ? `${only}。透明背景：输出带 alpha 通道的 PNG，「${asset.name}」以外的地方完全透明。没有地面，没有影子，不要文字和边框。`
-      : `${only}，放在纯白色背景上，四周留白。没有地面，没有影子，不要文字和边框。`;
+      : `${only}，悬在画面中间，四周留白。背景是一整片纯白色，没有地面，没有任何阴影、倒影或投影，不要文字和边框。`;
   }
 
-  return {SYSTEM, request, forPaste, repair, problemLines, parse, assetPrompt};
+  return {PLACES, SYSTEM, system, request, forPaste, repair, problemLines, parse, assetPrompt};
 })(typeof ZHan !== 'undefined' ? ZHan : require('./han.js'));
 if (typeof module !== 'undefined') module.exports = ZPrompt;
