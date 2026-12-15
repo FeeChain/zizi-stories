@@ -140,20 +140,42 @@ const ZPrompt = ((H) => {
     return {title, pages};
   }
 
+  /* The coloured screen a sticker is drawn on, as film uses, cut away afterwards by its hue (compose.js).
+     A white backdrop could not be told apart from a white subject (sneakers, rice), and Qwen draws a
+     soft shadow under things whatever it is told, which on white stayed behind as a pale patch.
+     The screen's light falls on the subject and stays in its colours, so the screen is chosen by what
+     its light would spoil. People go on blue: green turned their legs olive and magenta their hair
+     ends rose, while blue leaves skin and hair looking natural (magenta if they wear blue, green if
+     pink as well). A green subject (a frog, a plant, flowers with leaves) goes on blue too, or magenta
+     if it is blue as well. Green for other pink or purple things, and for white ones: green light on
+     white comes off again, while magenta turned a white rabbit pink. Magenta for the rest: on khaki,
+     orange or brown fur it only reads as warm. */
+  const GREENISH = /绿|青|草|叶|树|竹|蛙|菜|瓜|葱|芹|豆|花|苗|苔|藤|鹦鹉|恐龙|龟|虫|仙人掌|牛油果|西兰花|薄荷|抹茶|橄榄|植物|森林|孔雀/;
+  const BLUISH = /蓝|靛|海|鲸|天空|牛仔|水母|孔雀/;
+  const PINKISH = /粉|紫|玫|品红|洋红|桃红/;
+  const PEOPLE = /孩|男|女|妈|爸|爷|奶|婆|公公|叔|伯|姨|舅|哥|姐|弟|妹|宝宝|宝贝|老师|学生|医生|司机|警察|厨师|人/;
+  const SCREENS = {green: '纯绿色（#00FF00，像拍电影用的绿幕）', blue: '纯蓝色（#0000FF，像拍电影用的蓝幕）', magenta: '纯品红色（#FF00FF）'};
+  function screenFor(asset) {
+    const text = `${asset.name || ''} ${asset.prompt || ''}`;
+    const blue = BLUISH.test(text), pink = PINKISH.test(text);
+    if (PEOPLE.test(text)) return !blue ? 'blue' : pink ? 'green' : 'magenta';
+    if (GREENISH.test(text)) return blue ? 'magenta' : 'blue';
+    return pink || /白/.test(text) ? 'green' : 'magenta';
+  }
+
   /* The picture request for one asset. No style words: the style is left to the model on purpose.
-     transparent: only for a model that really draws an alpha channel; others get a white backdrop. */
+     transparent: only for a model that really draws an alpha channel; others get a coloured screen. */
   // Brightness words only: 「鲜艳」 or a mention of night changed the style or the time of day in tests.
-  // On white, 「悬在画面中间」 and 「没有任何阴影」 matter: with only 「没有影子」 Qwen's models still drew a
-  // shadow under the feet, and the cutout keeps a shadow as a grey patch.
+  // 「悬在画面中间」 and 「没有任何阴影」 keep the shadow small; the cutout removes what is left of it.
   function assetPrompt(asset, {transparent = false, place = 'hk'} = {}) {
     const base = (asset.prompt || asset.name || '').trim().replace(/[。.\s]+$/, '');
     if (asset.kind === 'bg') return `${base}。画面明亮，光线充足，颜色明快。${placeOf(place).scene}一张横向的场景背景图，画面里不要有人物和动物，不要文字。`;
-    const only = `${base}。光线明亮，颜色明快。画面里只有这一个「${asset.name}」，完整、正面`;
+    const only = `${base}。光线明亮，颜色明快。画面里只有这一个「${asset.name}」，完整（人要画出穿戴整齐、穿着鞋的全身，从头顶到鞋底都在画面里；动物要画出整个身体和脚；都不要裁掉）、正面`;
     return transparent
       ? `${only}。透明背景：输出带 alpha 通道的 PNG，「${asset.name}」以外的地方完全透明。没有地面，没有影子，不要文字和边框。`
-      : `${only}，悬在画面中间，四周留白。背景是一整片纯白色，没有地面，没有任何阴影、倒影或投影，不要文字和边框。`;
+      : `${only}，悬在画面中间，四周留白。背景是一整片${SCREENS[screenFor(asset)]}，没有地面，没有任何阴影、倒影或投影，不要文字和边框。`;
   }
 
-  return {PLACES, SYSTEM, system, request, forPaste, repair, problemLines, parse, assetPrompt};
+  return {PLACES, SYSTEM, system, request, forPaste, repair, problemLines, parse, screenFor, assetPrompt};
 })(typeof ZHan !== 'undefined' ? ZHan : require('./han.js'));
 if (typeof module !== 'undefined') module.exports = ZPrompt;

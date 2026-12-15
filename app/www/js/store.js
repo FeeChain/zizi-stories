@@ -91,7 +91,8 @@ const ZStore = ((E) => {
       async addItems(texts, level) {
         const existing = new Map((await backend.all('items')).map(item => [item.text, item]));
         const added = [], already = [];
-        const start = Date.now();
+        // After every word already there, even one added this same millisecond.
+        const start = Math.max(Date.now(), ...[...existing.values()].map(item => Date.parse(item.createdAt) + 1 || 0));
         for (const text of texts) {
           if (existing.has(text)) { already.push(existing.get(text)); continue; }
           // One millisecond apart so a batch keeps the order it was typed in.

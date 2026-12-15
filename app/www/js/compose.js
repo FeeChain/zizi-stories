@@ -4,11 +4,13 @@ const ZCompose = (() => {
   const W = 1200, H = 900;
   const X = {left: 0.24, center: 0.5, right: 0.76};
 
-  /* Remove a solid backdrop that touches the border (AI "white background" output).
-     The fill only crosses pixels that are nearly the backdrop colour AND nearly the same as the
-     pixel it came from: an AI backdrop is flat, so it stops at the faint outline around a pale
-     subject (cream puppy, white rabbit) instead of eating into it. Enclosed white stays.
-     Works on any {data,width,height}; returns false when there is no clear backdrop. */
+  /* Remove the backdrop of a sticker. Works on any {data,width,height}; returns false when there is no
+     clear backdrop, and leaves an already transparent picture alone.
+     A coloured screen (green, blue or magenta, as the sticker prompt asks for) is cut by its hue: see
+     removeScreen. A white or other pale backdrop (an imported picture) is cut by a fill from the
+     border that only crosses pixels nearly the backdrop colour AND nearly the same as the pixel it
+     came from: an AI backdrop is flat, so it stops at the faint outline around a pale subject (cream
+     puppy, white rabbit) instead of eating into it. Enclosed white stays. */
   function removeBackground(img) {
     const {data, width, height} = img;
     const border = [];
@@ -17,6 +19,7 @@ const ZCompose = (() => {
     if (border.some(p => data[p * 4 + 3] < 250)) return false; // Already transparent.
     const channel = c => { const v = border.map(p => data[p * 4 + c]).sort((a, b) => a - b); return v[v.length >> 1]; };
     const color = [channel(0), channel(1), channel(2)];
+    if (Math.max(...color) - Math.min(...color) >= SCREEN_CHROMA) return removeScreen(img, color, border);
     const off = i => Math.max(Math.abs(data[i] - color[0]), Math.abs(data[i + 1] - color[1]), Math.abs(data[i + 2] - color[2]));
     const near = border.map(p => off(p * 4)).filter(d => d <= 30).sort((a, b) => a - b);
     if (near.length < border.length * 0.6) return false;
@@ -49,6 +52,128 @@ const ZCompose = (() => {
       }
       ring = next;
     }
+    return true;
+  }
+
+  /* A coloured screen, as film uses. How much a pixel leans to the screen is judged by hue alone: how
+     far the screen's own channels stand out from the others, against the pixel's brightness. So the
+     soft shadow the model draws on the screen goes, as do darker corners, while white, black and every
+     colour unlike the screen stays.
+     A pixel on the outline is a mix of the subject and the screen. It takes the colour of the nearest
+     pixel that is surely subject, and is as opaque as it is made of that colour rather than the
+     screen: so the edge of orange fur stays orange instead of khaki, and black fur keeps its edge.
+     Screen light thrown on the subject is taken out (on green, white fur would turn mint). Screen
+     enclosed by the subject goes too (the opening of a gate, screen seen between locks of hair); an
+     enclosed spot that only leans to the screen's hue and shows no screen (a green eye) stays. */
+  const SCREEN_CHROMA = 90;
+  const SUBJECT = 0.15, SCREEN = 0.7;  // Lean to the screen's hue: up to SUBJECT surely subject, from SCREEN on surely screen.
+  function removeScreen(img, color, border) {
+    const {data, width, height} = img, n = width * height;
+    const mid = (Math.max(...color) + Math.min(...color)) / 2;
+    const hi = [0, 1, 2].filter(c => color[c] > mid), lo = [0, 1, 2].filter(c => color[c] <= mid);
+    const lead = (d, i) => {
+      let top = 255, rest = 0;
+      for (const c of hi) if (d[i + c] < top) top = d[i + c];
+      for (const c of lo) if (d[i + c] > rest) rest = d[i + c];
+      return top - rest;
+    };
+    const share = (d, i) => { const l = lead(d, i); return l < 16 ? 0 : l / Math.max(d[i], d[i + 1], d[i + 2]); };
+    const full = share(color, 0);
+    const tint = new Float32Array(n);
+    for (let p = 0; p < n; p++) tint[p] = share(data, p * 4) / full;
+    if (border.filter(p => tint[p] >= SCREEN).length < border.length * 0.6) return false;
+    const around = p => {
+      const x = p % width, y = (p - x) / width;
+      return [x > 0 ? p - 1 : -1, x < width - 1 ? p + 1 : -1, y > 0 ? p - width : -1, y < height - 1 ? p + width : -1];
+    };
+    const queue = new Int32Array(n);
+    // Connected groups of the pixels that pass test: each pixel's group, each group's size, and
+    // whether the group touches the border.
+    const groups = test => {
+      const group = new Int32Array(n).fill(-1), sizes = [], edges = [];
+      for (let s = 0; s < n; s++) {
+        if (group[s] >= 0 || !test(s)) continue;
+        const id = sizes.length;
+        let head = 0, tail = 0, edge = false;
+        group[s] = id; queue[tail++] = s;
+        while (head < tail) {
+          const p = queue[head++], x = p % width, y = (p - x) / width;
+          if (x === 0 || y === 0 || x === width - 1 || y === height - 1) edge = true;
+          for (const q of around(p)) if (q >= 0 && group[q] < 0 && test(q)) { group[q] = id; queue[tail++] = q; }
+        }
+        sizes.push(tail); edges.push(edge);
+      }
+      return {group, sizes, edges};
+    };
+    // 2: an enclosed spot that leans to the screen's hue but has no screen in it (an eye); 1: leans to
+    // the screen no more than grey does, so surely subject. A spot that shows the screen anywhere is
+    // screen seen between locks of hair or past an arm, and is cut like any other.
+    const sure = new Uint8Array(n);
+    for (let p = 0; p < n; p++) if (tint[p] <= SUBJECT) sure[p] = 1;
+    const unsure = groups(p => !sure[p]), pure = new Int32Array(unsure.sizes.length);
+    for (let p = 0; p < n; p++) if (tint[p] >= SCREEN) pure[unsure.group[p]]++;
+    for (let p = 0; p < n; p++) {
+      const g = unsure.group[p];
+      if (g >= 0 && !unsure.edges[g] && !pure[g]) sure[p] = 2;
+    }
+    for (let p = 0; p < n; p++) if (sure[p] === 1 && lead(data, p * 4) > 6) sure[p] = 0;
+    // How far each pixel is from the screen, up to 10: only there can a pixel be part screen.
+    const near = new Uint8Array(n).fill(255);
+    let head = 0, tail = 0;
+    for (let p = 0; p < n; p++) if (tint[p] >= SCREEN) { near[p] = 0; queue[tail++] = p; }
+    while (head < tail) {
+      const p = queue[head++];
+      if (near[p] < 10) for (const q of around(p)) if (q >= 0 && near[q] === 255) { near[q] = near[p] + 1; queue[tail++] = q; }
+    }
+    // Sure pixels right at the outline still carry some screen, so colours are taken from 3 pixels in.
+    const depth = new Uint8Array(n);
+    head = tail = 0;
+    for (let p = 0; p < n; p++) if (sure[p] && around(p).some(q => q >= 0 && !sure[q])) { depth[p] = 1; queue[tail++] = p; }
+    while (head < tail) {
+      const p = queue[head++];
+      if (depth[p] < 3) for (const q of around(p)) if (q >= 0 && sure[q] && !depth[q]) { depth[q] = depth[p] + 1; queue[tail++] = q; }
+    }
+    const deep = p => sure[p] === 1 && (!depth[p] || depth[p] >= 3);  // A kept spot leans to the screen: no colour source.
+    const despill = i => { const spill = lead(data, i); if (spill > 0) for (const c of hi) data[i + c] -= spill; };
+    // The nearest deep pixel of every other pixel, and how far it is.
+    const from = new Int32Array(n).fill(-1), far = new Uint16Array(n);
+    head = tail = 0;
+    for (let p = 0; p < n; p++) if (deep(p)) { from[p] = p; queue[tail++] = p; }
+    while (head < tail) {
+      const p = queue[head++];
+      for (const q of around(p)) if (q >= 0 && from[q] < 0) { from[q] = from[p]; far[q] = far[p] + 1; queue[tail++] = q; }
+    }
+    const alpha = new Uint8Array(n);
+    // Part subject, part screen: as opaque as it is made of the subject's colour, and that colour.
+    const unmix = (i, f) => {
+      let dot = 0, len = 0;
+      for (let c = 0; c < 3; c++) { const d = data[f + c] - color[c]; dot += (data[i + c] - color[c]) * d; len += d * d; }
+      return len ? Math.round(255 * Math.min(1, Math.max(0, dot / len))) : 0;
+    };
+    for (let p = 0; p < n; p++) {
+      const i = p * 4, f = from[p] * 4;
+      if (sure[p] === 2) alpha[p] = 255;
+      else if (tint[p] >= SCREEN) {
+        // Screen hue, but right against the subject: black fur or dark hair half over the screen looks
+        // like the screen in shadow. Against a light subject this comes out see-through, so shadows go.
+        alpha[p] = from[p] >= 0 && far[p] <= 4 ? unmix(i, f) : 0;  // Sources sit 3 pixels in: this is 2 pixels out.
+        if (alpha[p] < 50) alpha[p] = 0;
+        else { data[i] = data[f]; data[i + 1] = data[f + 1]; data[i + 2] = data[f + 2]; }
+      } else if (near[p] <= 10 && from[p] >= 0 && far[p] <= 8 && lead(data, i) > lead(data, f) + 6) {
+        alpha[p] = unmix(i, f);
+        if (alpha[p]) { data[i] = data[f]; data[i + 1] = data[f + 1]; data[i + 2] = data[f + 2]; }
+      } else {
+        // The subject itself (screen light on it goes), or a strand far from any solid part (a
+        // whisker), unmixed by its lean to the screen.
+        const a = Math.min(1, (SCREEN - tint[p]) / (SCREEN - SUBJECT));
+        alpha[p] = Math.round(255 * a);
+        if (a >= 0.15) for (let c = 0; c < 3; c++) data[i + c] = (data[i + c] - (1 - a) * color[c]) / a;
+        despill(i);
+      }
+    }
+    // Lone specks left in the screen go: they would stretch the sticker's box.
+    const speck = Math.max(20, n * 0.0002), seen = groups(p => alpha[p] > 8);
+    for (let p = 0; p < n; p++) { const g = seen.group[p]; data[p * 4 + 3] = g >= 0 && seen.sizes[g] < speck ? 0 : alpha[p]; }
     return true;
   }
 

@@ -221,6 +221,94 @@ test('removeBackground leaves busy or already transparent images alone', () => {
   assert.equal(C.removeBackground(clear), false);
 });
 
+test('stickers are drawn on a screen that does not share their colour', () => {
+  const screen = (name, prompt) => P.screenFor({name, prompt});
+  assert.equal(screen('小男孩', '穿红色短裤和白色背心'), 'blue');      // Skin and hair stay natural on blue.
+  assert.equal(screen('妈妈', '穿浅粉色上衣'), 'blue');
+  assert.equal(screen('爷爷', '穿绿色上衣'), 'blue');
+  assert.equal(screen('小女孩', '穿蓝色牛仔裤'), 'magenta');          // Never on the colour they wear.
+  assert.equal(screen('奶奶', '穿粉色上衣和蓝色裤子'), 'green');
+  assert.equal(screen('大熊猫', '一只大熊猫，坐着'), 'magenta');
+  assert.equal(screen('浅橘色小猫', '一只浅橘色的小猫'), 'magenta');
+  assert.equal(screen('小白兔', '一只白色的小兔子'), 'green');        // Magenta turned white fur pink.
+  assert.equal(screen('一碗白米饭', '白色瓷碗'), 'green');
+  assert.equal(screen('粉色气球', '一个粉色的气球'), 'green');
+  assert.equal(screen('小青蛙', '一只绿色的小青蛙'), 'blue');
+  assert.equal(screen('一盆桃花', '粉色的桃花'), 'blue');            // Flowers come with leaves.
+  assert.equal(screen('年桔', '绿叶上挂满橙色的小金桔'), 'blue');
+  assert.equal(screen('积木塔', '红黄蓝绿几种颜色'), 'magenta');      // Green and blue both.
+  assert.match(P.assetPrompt({kind: 'sticker', name: '小青蛙', prompt: '绿色的小青蛙'}), /纯蓝色（#0000FF/);
+  assert.match(P.assetPrompt({kind: 'sticker', name: '小女孩', prompt: '粉色裙子'}), /穿着鞋的全身，从头顶到鞋底.*纯蓝色（#0000FF/);
+  assert.match(P.assetPrompt({kind: 'sticker', name: '小白兔', prompt: '白色的小兔子'}), /纯绿色（#00FF00/);
+  assert.doesNotMatch(P.assetPrompt({kind: 'sticker', name: '小青蛙', prompt: '绿色的小青蛙'}, {transparent: true}), /纯蓝色|纯绿色|纯品红色/);
+});
+
+// A sticker as Qwen draws it on a green screen (its green is not quite pure): a white subject with a
+// soft shadow under it, an opening through it, a green-leaning eye, a pocket of screen seen through
+// hair (part screen, with the screen itself showing in its middle), and a stray speck.
+const GREEN = [6, 226, 10];
+const mix = (a, b, t) => a.map((v, c) => Math.round(v * t + b[c] * (1 - t)));
+function onScreen(screen, subject) {
+  return picture(60, 60, (x, y) => {
+    if (x === 5 && y === 5) return [200, 40, 40];                                    // speck
+    const d = Math.hypot(x - 30, y - 26);
+    if (d < 4 && y > 14 && y < 40 && Math.abs(x - 30) < 3) return screen;            // the opening
+    if (Math.hypot(x - 22, y - 22) < 1.5) return [90, 170, 60];                      // green-leaning eye
+    if (x === 35 && y === 31) return screen;                                         // the pocket: screen
+    if (Math.hypot(x - 35, y - 31) < 1.8) return mix(subject, screen, 0.55);         // seen through hair
+    if (d < 13) return subject;
+    if (d < 14) return mix(subject, screen, 0.5);                                    // the outline: half each
+    if (Math.hypot((x - 30) / 2, y - 41) < 4) return screen.map(v => Math.round(v * 0.62)); // shadow below
+    return screen;
+  });
+}
+
+test('removeBackground cuts a green screen by hue: shadow, opening and speck go, the subject stays', () => {
+  const img = onScreen(GREEN, [246, 246, 244]);
+  assert.equal(C.removeBackground(img), true);
+  const px = (x, y) => Array.from(img.data.slice((y * 60 + x) * 4, (y * 60 + x) * 4 + 4));
+  assert.equal(px(0, 0)[3], 0);
+  assert.equal(px(30, 41)[3], 0, 'shadow');
+  assert.equal(px(30, 26)[3], 0, 'opening');
+  assert.equal(px(5, 5)[3], 0, 'speck');
+  assert.equal(px(22, 22)[3], 255, 'eye');
+  assert.equal(px(35, 31)[3], 0, 'screen in the pocket');
+  const hair = px(34, 31);
+  assert.ok(hair[3] > 60 && hair[3] < 200, `pocket is part see-through: ${hair}`);
+  assert.ok(hair[1] - Math.max(hair[0], hair[2]) < 10, `pocket is not green: ${hair}`);
+  assert.equal(px(20, 30)[3], 255, 'white subject');
+  assert.deepEqual(px(20, 30).slice(0, 3), [246, 246, 244]);
+  const box = C.opaqueBounds(img);
+  assert.ok(box.x >= 16 && box.y >= 12 && box.w <= 29 && box.h <= 29, JSON.stringify(box));
+});
+
+test('removeBackground unmixes the outline: half-screen pixels are half see-through, in the subject colour', () => {
+  for (const subject of [[226, 140, 70], [20, 18, 22]]) {  // orange fur, black fur
+    const img = onScreen(GREEN, subject);
+    C.removeBackground(img);
+    const edge = [];
+    for (let y = 0; y < 60; y++) for (let x = 0; x < 60; x++) {
+      const d = Math.hypot(x - 30, y - 26);
+      if (d >= 13 && d < 14) edge.push(Array.from(img.data.slice((y * 60 + x) * 4, (y * 60 + x) * 4 + 4)));
+    }
+    for (const [r, g, b, a] of edge) {
+      assert.ok(a > 90 && a < 170, `alpha ${a} for ${subject}`);
+      assert.ok(Math.abs(r - subject[0]) + Math.abs(g - subject[1]) + Math.abs(b - subject[2]) < 20, `colour ${[r, g, b]} for ${subject}`);
+    }
+  }
+});
+
+test('removeBackground keeps a green subject on a blue screen and red blocks on magenta', () => {
+  const blue = onScreen([3, 44, 220], [70, 170, 60]);
+  assert.equal(C.removeBackground(blue), true);
+  assert.equal(blue.data[(30 * 60 + 20) * 4 + 3], 255);
+  assert.equal(blue.data[3], 0);
+  const magenta = onScreen([243, 11, 181], [220, 30, 40]);
+  assert.equal(C.removeBackground(magenta), true);
+  assert.equal(magenta.data[(30 * 60 + 20) * 4 + 3], 255);
+  assert.equal(magenta.data[(41 * 60 + 30) * 4 + 3], 0, 'shadow on magenta');
+});
+
 test('layout spreads stickers that share a spot and keeps small props in front', () => {
   const spots = C.layout([{at: 'center'}, {at: 'center'}, {at: 'left', size: 'small'}]);
   assert.notEqual(spots[0].x, spots[1].x);
@@ -315,7 +403,7 @@ test('one sentence a page, and the Hong Kong setting is asked for', () => {
   assert.match(P.assetPrompt({kind: 'bg', name: '港铁', prompt: '港铁车厢'}), /香港的场景.*横向/);
   assert.match(P.assetPrompt({kind: 'sticker', name: '小狗', prompt: '黄色小狗'}, {transparent: true}), /透明背景.*alpha/);
   assert.doesNotMatch(P.assetPrompt({kind: 'sticker', name: '小狗', prompt: '黄色小狗'}, {transparent: true}), /白色背景/);
-  assert.match(P.assetPrompt({kind: 'sticker', name: '小狗', prompt: '黄色小狗'}), /悬在画面中间.*一整片纯白色.*没有任何阴影/);
+  assert.match(P.assetPrompt({kind: 'sticker', name: '小狗', prompt: '黄色小狗'}), /穿着鞋的全身，从头顶到鞋底.*悬在画面中间.*一整片纯品红色（#FF00FF.*没有任何阴影/);
   assert.match(system, /明亮、浅一点的颜色/);
   assert.equal(P.assetPrompt({kind: 'bg', name: '家', prompt: '香港的家里。'}), '香港的家里。画面明亮，光线充足，颜色明快。这是香港的场景。一张横向的场景背景图，画面里不要有人物和动物，不要文字。');
   assert.match(P.assetPrompt({kind: 'sticker', name: '小狗', prompt: '黄色小狗。'}, {transparent: true}), /^黄色小狗。光线明亮，颜色明快。画面里只有/);
