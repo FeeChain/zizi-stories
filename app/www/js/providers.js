@@ -11,7 +11,9 @@ const ZProviders = (() => {
     {id: 'doubao', name: '豆包（火山方舟）', protocol: 'openai', base: 'https://ark.cn-beijing.volces.com/api/v3', model: '', json: false},
     {id: 'openai', name: 'OpenAI', protocol: 'openai', base: 'https://api.openai.com/v1', model: '', json: true},
     {id: 'claude', name: 'Claude', protocol: 'anthropic', base: 'https://api.anthropic.com', model: 'claude-opus-5-5', json: false},
-    {id: 'gemini', name: 'Gemini', protocol: 'openai', base: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-flash-latest', json: false},
+    // quick: for small jobs such as staging a page; thinking at its default, Gemini took up to 37 s a page, at low about 5 s.
+    {id: 'gemini', name: 'Gemini', protocol: 'openai', base: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-flash-latest', json: false,
+      quick: {reasoning_effort: 'low'}},
     {id: 'custom', name: '其他（OpenAI 兼容接口）', protocol: 'openai', base: '', model: '', json: false},
   ];
   const IMAGE_PRESETS = [
@@ -39,12 +41,14 @@ const ZProviders = (() => {
     return clean.endsWith(suffix) ? clean : clean + suffix;
   }
 
-  function chatRequest(config, system, messages) {
+  /* quick: a small job (staging a page), so the preset may ask the model to think less. */
+  function chatRequest(config, system, messages, {quick = false} = {}) {
     const p = preset(TEXT_PRESETS, config.preset);
     const model = String(config.model || '').trim();
     if (!model) throw Error('请先在「设置」里填写文字 AI 的模型名。');
     if (p.protocol === 'anthropic') {
       const body = {model, max_tokens: 16000, system, messages};
+      if (quick) body.output_config = {effort: 'low'};
       const headers = {'anthropic-version': ANTHROPIC_VERSION};
       if (CLAUDE_FALLBACK.has(model)) {
         body.fallbacks = 'default';
@@ -52,9 +56,22 @@ const ZProviders = (() => {
       }
       return {url: endpoint(config.base, '/v1/messages'), auth: 'x-api-key', headers, body};
     }
-    const body = {...(p.body || {}), model, messages: [{role: 'system', content: system}, ...messages]};
+    const body = {...(p.body || {}), ...(quick && p.quick || {}), model, messages: [{role: 'system', content: system}, ...messages]};
     if (config.json ?? p.json) body.response_format = {type: 'json_object'};
     return {url: endpoint(config.base, '/chat/completions'), auth: 'bearer', headers: {}, body};
+  }
+
+  /* The content of a user message that shows pictures: parts are {text} or {image} (a data URL), in
+     order, put in the shape the preset's protocol wants. A model that cannot see pictures answers
+     with an error; callers fall back. */
+  function withImages(config, parts) {
+    const anthropic = preset(TEXT_PRESETS, config.preset).protocol === 'anthropic';
+    return parts.map(part => {
+      if (part.text != null) return {type: 'text', text: part.text};
+      if (!anthropic) return {type: 'image_url', image_url: {url: part.image}};
+      const [, mime, data] = /^data:([^;]+);base64,(.*)$/.exec(part.image) || [];
+      return {type: 'image', source: {type: 'base64', media_type: mime, data}};
+    });
   }
 
   function readJson(text) {
@@ -156,6 +173,6 @@ const ZProviders = (() => {
     throw Error('图片服务没有返回图片。');
   }
 
-  return {TEXT_PRESETS, IMAGE_PRESETS, preset, chatRequest, chatText, imageRequest, imageResult, whileBusy, transparentStickers, errorMessage, endpoint};
+  return {TEXT_PRESETS, IMAGE_PRESETS, preset, chatRequest, chatText, withImages, imageRequest, imageResult, whileBusy, transparentStickers, errorMessage, endpoint};
 })();
 if (typeof module !== 'undefined') module.exports = ZProviders;

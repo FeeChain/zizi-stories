@@ -137,17 +137,20 @@
       return `<li><p class="draft-line" lang="${textLang()}">${page.lines.map(esc).join('')}</p>${parts.length ? `<p class="hint">${esc(parts.join('　'))}</p>` : ''}</li>`;
     }).join('');
     const draws = options.imageMode === 'auto' && !imageProblem();
+    const waiting = G.waiting(plan, state.assets), count = plan.newAssets.length + waiting.length;
+    const names = list => list.map(a => a.name).join('、');
+    const which = [plan.newAssets.length && `新的：${names(plan.newAssets)}`, waiting.length && `素材库里还没有图的：${names(waiting)}`].filter(Boolean).join('；');
     const notes = [];
     if (report.borrowed && report.borrowed.length) notes.push(`用到了万能字：${report.borrowed.join('、')}`);
-    notes.push(!plan.newAssets.length ? '图都可以用已有的素材拼，不用新画。'
-      : draws ? `要新画 ${plan.newAssets.length} 张图：${plan.newAssets.map(a => a.name).join('、')}。`
-      : `有 ${plan.newAssets.length} 个新素材（${plan.newAssets.map(a => a.name).join('、')}），先空着，之后在「素材」里补图。`);
+    notes.push(!count ? '图都可以用已有的素材拼，不用新画。'
+      : draws ? `要画 ${count} 张图（${which}）。`
+      : `有 ${count} 张图还没有（${which}），先空着，之后在「素材」里补图。`);
     return bar('编故事') + `
       <section class="card draft"><h2>「${esc(story.title)}」</h2>
         <ol class="draft-pages">${pages}</ol>
         ${notes.map(n => `<p class="hint">${esc(n)}</p>`).join('')}
         <div class="row"><button data-action="draft-drop">不要了</button><button data-action="draft-again">换一稿</button>
-          <button class="primary" data-action="draft-use">${draws && plan.newAssets.length ? '就用这个，开始画图' : '就用这个'}</button></div>
+          <button class="primary" data-action="draft-use">${draws && count ? '就用这个，开始画图' : '就用这个'}</button></div>
       </section>${viewLog()}`;
   }
 
@@ -369,10 +372,48 @@
     // The sticker's own size (set when it was made, or by the parent in 素材) wins over what one page said.
     const stickers = page.stickers.map(s => {
       const asset = byId.get(s.asset);
-      return {image: asset && asset.image, at: s.at, size: asset && asset.size || s.size, high: Boolean(s.high)};
+      return {image: asset && asset.image, at: s.at, size: asset && asset.size || s.size, high: Boolean(s.high), spot: s.spot || null};
     }).filter(s => s.image);
     if (!bg && !stickers.length) return null;
     return C.page(bg, stickers);
+  }
+
+  /* Run work on each item, at most limit at a time (the native side runs three requests at once). */
+  async function eachLimited(list, limit, work) {
+    let next = 0;
+    await Promise.all(Array.from({length: Math.min(limit, list.length)}, async () => {
+      while (next < list.length) { const i = next++; await work(list[i], i); }
+    }));
+  }
+
+  /* The text model looks at the page's background and the stickers and says where each one stands
+     and how tall it is (ZPrompt.stage); the answer is kept as page.stickers[i].spot. Stickers that
+     have no picture yet are left out and get staged when they do. Throws when the model cannot see
+     pictures or answers nonsense; the page then keeps what it had. */
+  async function stagePage(page, byId) {
+    const bg = page.bg && byId.get(page.bg);
+    const shown = page.stickers.filter(s => byId.get(s.asset) && byId.get(s.asset).image);
+    if (!bg || !bg.image || !shown.length) return;
+    const back = await C.thumbnail(bg.image, 768);
+    const shots = await Promise.all(shown.map(s => C.thumbnail(byId.get(s.asset).image, 256)));
+    const text = P.stage({lines: page.lines, background: bg.name, shown: true, stickers: shown.map((s, i) => {
+      const asset = byId.get(s.asset);
+      return {name: asset.name, prompt: asset.prompt, ratio: shots[i].ratio};
+    })});
+    const content = Pr.withImages(state.settings.text, [{image: back.url}, ...shots.map(shot => ({image: shot.url})), {text}]);
+    const spots = P.parseStage(await chat(P.STAGE_SYSTEM, [{role: 'user', content}], {quick: true}), shown.length);
+    // size: the sticker's size when staged, so a later change in 素材 can scale it (ZCompose.layout).
+    shown.forEach((s, i) => { if (spots[i]) s.spot = {...spots[i], size: byId.get(s.asset).size || null}; });
+  }
+
+  /* Stage pages three at a time; returns how many could not be staged and why the last one failed. */
+  async function stagePages(pages, byId) {
+    let failed = 0, reason = '';
+    if (textProblem()) return {failed, reason};
+    await eachLimited(pages.filter(p => p.bg && p.stickers.length), 3, async page => {
+      try { await stagePage(page, byId); } catch (error) { failed++; reason = error.message; }
+    });
+    return {failed, reason};
   }
 
   async function drawAsset(asset, onWait = () => {}) {
@@ -391,12 +432,17 @@
     } finally { if (objectUrl) URL.revokeObjectURL(objectUrl); }
   }
 
-  async function recompose(assetId) {
+  /* stage: ask again where stickers stand on pages with a new background or a sticker never staged
+     (older books, or one that had no picture). Off when only a size changed. */
+  async function recompose(assetId, {stage = true} = {}) {
     const byId = new Map(state.assets.map(a => [a.id, a]));
+    const asset = byId.get(assetId);
     const uses = page => page.bg === assetId || page.stickers.some(s => s.asset === assetId);
     for (const book of state.stories) {
-      if (!book.pages.some(uses)) continue;
-      for (const page of book.pages) if (uses(page)) page.picture = await composeFrom(page, byId);
+      const pages = book.pages.filter(uses);
+      if (!pages.length) continue;
+      if (stage && asset) await stagePages(pages.filter(p => asset.kind === 'bg' || p.stickers.some(s => !s.spot)), byId);
+      for (const page of pages) page.picture = await composeFrom(page, byId);
       await state.store.putStory(book);
     }
   }
@@ -416,8 +462,8 @@
     if (state.tab === 'make') render();
   }
 
-  async function chat(system, messages) {
-    const request = Pr.chatRequest(state.settings.text, system, messages);
+  async function chat(system, messages, options = {}) {
+    const request = Pr.chatRequest(state.settings.text, system, messages, options);
     const response = await B.request({slot: 'text', ...request});
     return Pr.chatText(state.settings.text, response.status, response.text);
   }
@@ -456,27 +502,29 @@
 
   async function finishBook(story, report, options) {
     const plan = G.planAssets(story, state.assets, St.makeId);
-    const fresh = plan.newAssets;
-    if (fresh.length && options.imageMode === 'auto') {
+    const fresh = plan.newAssets, waiting = G.waiting(plan, state.assets), draw = [...fresh, ...waiting];
+    if (draw.length && options.imageMode === 'auto') {
       if (imageProblem()) log(imageProblem());
       else {
-        // Three at a time: the native side runs three requests in parallel.
-        log(`画 ${fresh.length} 张新图：${fresh.map(a => a.name).join('、')}……`);
-        let next = 0, done = 0;
-        const worker = async () => {
-          while (next < fresh.length) {
-            const asset = fresh[next++];
-            const busy = ms => log(`图片服务有点忙，${Math.round(ms / 1000)} 秒后再画「${asset.name}」……`);
-            try { await drawAsset(asset, busy); await state.store.putAsset(asset); log(`画好了「${asset.name}」（${++done}/${fresh.length}）`); }
-            catch (error) { done++; log(`「${asset.name}」没画成：${error.message}`); }
-          }
-        };
-        await Promise.all(Array.from({length: Math.min(3, fresh.length)}, worker));
+        log(`画 ${draw.length} 张图：${draw.map(a => a.name).join('、')}……`);
+        let done = 0;
+        await eachLimited(draw, 3, async asset => {
+          const busy = ms => log(`图片服务有点忙，${Math.round(ms / 1000)} 秒后再画「${asset.name}」……`);
+          try { await drawAsset(asset, busy); await state.store.putAsset(asset); log(`画好了「${asset.name}」（${++done}/${draw.length}）`); }
+          catch (error) { done++; log(`「${asset.name}」没画成：${error.message}`); }
+        });
+        // Older books that use a picture drawn just now get it too, where they had left it out.
+        for (const asset of waiting) if (asset.image) await recompose(asset.id, {stage: false});
       }
       state.assets = await state.store.assets();
     }
-    log('拼图……');
     const byId = new Map([...state.assets, ...fresh].map(a => [a.id, a]));
+    if (!textProblem() && plan.pages.some(p => p.bg && p.stickers.length)) {
+      log('看着背景摆位置……');
+      const {failed, reason} = await stagePages(plan.pages, byId);
+      if (failed) log(`有 ${failed} 页没摆成（${reason}），这几页用默认位置。`);
+    }
+    log('拼图……');
     const pages = [];
     for (const page of plan.pages) pages.push({...page, picture: await composeFrom(page, byId)});
     const book = {id: St.makeId('book'), title: story.title, createdAt: new Date().toISOString(), theme: options.theme,
@@ -577,10 +625,13 @@
     async 'book-recompose'(el) {
       closeSheet();
       const book = state.stories.find(b => b.id === el.dataset.id), byId = new Map(state.assets.map(a => [a.id, a]));
+      if (!textProblem()) toast('看着背景重新摆位置……');
+      const {failed, reason} = await stagePages(book.pages, byId);
       for (const page of book.pages) page.picture = await composeFrom(page, byId);
       await state.store.putStory(book);
       render();
-      toast('拼好了');
+      // A page that could not be staged again keeps the spots it had.
+      toast(failed ? `拼好了。有 ${failed} 页没能重新摆（${reason}），这几页没变。` : '拼好了');
     },
     async 'book-delete'(el) {
       const book = state.stories.find(b => b.id === el.dataset.id);
@@ -714,7 +765,7 @@
       for (const button of el.parentElement.children) button.classList.toggle('on', button === el);
       await state.store.putAsset(asset);
       await reload();
-      await recompose(asset.id);
+      await recompose(asset.id, {stage: false});
       await reload();
       render();
       toast('改好了，用到它的书已经重新拼图');
@@ -857,6 +908,8 @@
     try {
       state.store = St.create(St.indexed());
       await reload();
+      const lost = state.store.unreadable(), books = lost.stories || 0, pictures = lost.assets || 0;
+      if (books || pictures) toast(`有${books ? ` ${books} 本书` : ''}${books && pictures ? '和' : ''}${pictures ? ` ${pictures} 个素材` : ''}读不出来（可能是保存时手机突然关机），先跳过了，其他的都在。`);
     } catch (error) { toast(error.message); }
     render();
   })();

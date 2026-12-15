@@ -61,8 +61,29 @@ const ZStore = ((E) => {
         tx.onerror = tx.onabort = () => reject(Error(mode === 'readwrite' ? '手机空间不足，没有保存成功。' : '读取失败。'));
       });
     }
+    /* Every record of a store. One Chromium cannot read back (a large book whose file was lost, as
+       when the phone dies while saving) is left out and counted, instead of failing the lot: that
+       made the whole app look empty, words and pictures included. */
+    const unreadable = {};
+    async function all(store) {
+      try {
+        const out = await run(store, 'readonly', s => s.getAll());
+        unreadable[store] = 0;
+        return out;
+      } catch (error) {
+        const keys = await run(store, 'readonly', s => s.getAllKeys());
+        const out = [];
+        for (const key of keys) {
+          try { const value = await run(store, 'readonly', s => s.get(key)); if (value) out.push(value); }
+          catch { /* counted below */ }
+        }
+        unreadable[store] = keys.length - out.length;
+        return out;
+      }
+    }
     return {
-      all: store => run(store, 'readonly', s => s.getAll()),
+      all,
+      unreadable: () => ({...unreadable}),
       get: (store, id) => run(store, 'readonly', s => s.get(id)),
       put: (store, value) => run(store, 'readwrite', s => s.put(value)),
       del: (store, id) => run(store, 'readwrite', s => s.delete(id)),
@@ -122,6 +143,9 @@ const ZStore = ((E) => {
       putAsset: asset => backend.put('assets', asset),
       removeAsset: id => backend.del('assets', id),
 
+      /* How many records the last read of each store had to leave out (see indexed). */
+      unreadable: () => backend.unreadable ? backend.unreadable() : {},
+
       async settings() {
         const out = merge(DEFAULTS, await backend.get('settings', 'main'));
         if (!PLACES.includes(out.place)) out.place = DEFAULTS.place;
@@ -157,6 +181,13 @@ const ZStore = ((E) => {
   const str = (v, max) => typeof v === 'string' ? v.slice(0, max) : '';
   const img = v => typeof v === 'string' && IMAGE.test(v) ? v : null;
 
+  /* Where the text model staged a sticker (ZPrompt.parseStage), kept only if it makes sense. */
+  function spotOf(raw) {
+    const within = (v, lo, hi) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
+    if (!raw || !within(raw.x, 0, 1) || !within(raw.bottom, 0, 1.5) || !within(raw.height, 0.01, 1)) return null;
+    return {x: raw.x, bottom: raw.bottom, height: raw.height, air: raw.air === true, size: SIZES.includes(raw.size) ? raw.size : null};
+  }
+
   function validate(raw) {
     const list = v => Array.isArray(v) ? v : [];
     const items = list(raw.items).filter(i => i && ID.test(i.id) && /^\p{Script=Han}{1,12}$/u.test(i.text) && ['learning', 'known'].includes(i.level))
@@ -171,7 +202,7 @@ const ZStore = ((E) => {
         lines: list(p && p.lines).filter(l => typeof l === 'string').map(l => l.slice(0, 60)).slice(0, 6),
         bg: p && typeof p.bg === 'string' && ID.test(p.bg) ? p.bg : null,
         stickers: list(p && p.stickers).filter(x => x && typeof x.asset === 'string' && ID.test(x.asset)).slice(0, 3)
-          .map(x => ({asset: x.asset, at: ['left', 'center', 'right'].includes(x.at) ? x.at : 'center', size: SIZES.includes(x.size) ? x.size : null, ...(x.high === true ? {high: true} : {})})),
+          .map(x => ({asset: x.asset, at: ['left', 'center', 'right'].includes(x.at) ? x.at : 'center', size: SIZES.includes(x.size) ? x.size : null, ...(x.high === true ? {high: true} : {}), ...(spotOf(x.spot) ? {spot: spotOf(x.spot)} : {})})),
         picture: img(p && p.picture),
       })),
     }));

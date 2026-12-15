@@ -176,6 +176,62 @@ const ZPrompt = ((H) => {
       : `${only}，悬在画面中间，四周留白。背景是一整片${SCREENS[screenFor(asset)]}，没有地面，没有任何阴影、倒影或投影，不要文字和边框。`;
   }
 
-  return {PLACES, SYSTEM, system, request, forPaste, repair, problemLines, parse, screenFor, assetPrompt};
+  /* Staging: the text model looks at a page's background and says where each sticker stands and how
+     tall it is, so feet land on the floor, a cup on a table, and a mother is taller than her child.
+     Coordinates run 0–1000 over the picture, which models read more reliably than fractions. */
+  const STAGE_SYSTEM = `你是儿童绘本的美术编辑。每一页的画面是一张背景，加上几张透明底的贴纸（人物、动物或物品）叠在上面。你看着背景，决定每张贴纸放在哪里、多大，让它们看起来真的在这个地方。只输出 JSON。`;
+
+  /* shown: the sticker pictures follow the background in the same message, so the model sees a
+     standing sparrow as standing and a sitting cat as sitting. */
+  function stage({lines = [], background = '', stickers = [], shown = false}) {
+    const list = stickers.map((s, i) => {
+      const about = s.prompt && s.prompt !== s.name ? `（${s.prompt.slice(0, 50)}）` : '';
+      const ratio = s.ratio ? `宽是高的 ${s.ratio.toFixed(2)} 倍。` : '';
+      return `${i}：${s.name}${about}。${ratio}`;
+    });
+    return [
+      shown ? `第一张图是这一页的背景，后面的图依次是贴纸 ${stickers.map((s, i) => i).join('、')}（灰色底只是为了看清楚，贴上去时是透明的）。` : '图是这一页的背景。',
+      `这一页的字：「${lines.join('')}」`,
+      background ? `背景：${background}` : '',
+      `贴纸：\n${list.join('\n')}`,
+      `坐标用 0 到 1000：画面左边 x=0，右边 x=1000；上边 y=0，下边 y=1000。每张贴纸给出：
+- x：贴纸底部中间的横坐标
+- y：贴纸最下面的纵坐标（人和动物是脚底，杯子、碗是杯底、碗底）
+- h：贴纸的高度（整个画面高 1000）`,
+      `怎么摆：
+1. 放在它真的会在的地方。人和动物的脚踩在看得见的地面、地板或路上，不要踩在桌子、椅子、沙发、墙上，也不要悬在半空。背景里看不到地面的（只有天空、树梢、窗外的风景），人和动物就站得比画面下边更低（y 大于 1000，最多 1500），只露出上半身，像从下面看上去一样。杯子、碗、点心、水果、玩具这类东西，背景里有桌子或台面的话就放在桌面上。鸟${shown ? '按贴纸的样子：站着的鸟站在树枝、栏杆或地上，飞着的才放在空中' : '站在树枝、栏杆或地上'}。
+2. 大小要和背景里的东西比，符合真实的比例和远近：门大约 2 米高，桌面离地大约 0.75 米，椅子座位离地大约 0.45 米；大人大约 1.6 米高，三四岁的小孩大约 1 米，小猫小狗大约 0.3 米，杯子大约 0.1 米。离镜头越远（越靠画面上方）就要越小。
+3. 这是给小朋友看的书，每张贴纸都要看得清楚：放在离镜头近的地方（画面的下半部分；放在桌上的，选离镜头最近的桌子）。人至少 h=400，小猫小狗至少 h=150，鸟、杯子、皮球这类小东西至少 h=90。小东西为了看得清楚可以比真实的大一些。
+4. 按这一页的字来摆：说话的、一起做事的角色站得近一点；可以稍微重叠，但不要挡住脸，也不要挡住字里说到的东西。
+5. 贴纸不要超出画面的左右和上边。
+6. 不要总是一左一右：看背景里哪里有空地，按这一页的意思来摆。
+7. 在空中的（飞着的鸟、气球）加 "air":true。`,
+      `只输出：{"stickers":[{"i":0,"x":500,"y":950,"h":600}]}`,
+    ].filter(Boolean).join('\n\n');
+  }
+
+  /* The model's answer as [{x, bottom, height, air}] in fractions of the picture, one per sticker in
+     order; null for a sticker it left out or placed nonsensically. Throws if nothing is usable. */
+  function parseStage(text, count) {
+    const cleaned = String(text || '').replace(/```(?:json)?/gi, '');
+    const start = cleaned.indexOf('{'), end = cleaned.lastIndexOf('}');
+    let raw = null;
+    try { raw = JSON.parse(cleaned.slice(start, end + 1)); } catch { raw = null; }
+    const list = raw && Array.isArray(raw.stickers) ? raw.stickers : null;
+    if (!list) throw Error('摆位置的回答看不懂。');
+    const out = Array(count).fill(null);
+    list.forEach((s, n) => {
+      if (!s || typeof s !== 'object') return;
+      const i = Number.isInteger(s.i) && s.i >= 0 && s.i < count ? s.i : n < count ? n : -1;
+      const x = Number(s.x), y = Number(s.y), h = Number(s.h);
+      if (i < 0 || out[i] || ![x, y, h].every(Number.isFinite) || h < 20 || h > 1000) return;
+      // y past 1000: no ground in the background, so the sticker stands below the edge and shows its top.
+      out[i] = {x: Math.min(1, Math.max(0, x / 1000)), bottom: Math.min(1.5, Math.max(0.05, y / 1000)), height: h / 1000, air: s.air === true || s.air === 'true'};
+    });
+    if (out.every(s => !s)) throw Error('摆位置的回答里没有可用的位置。');
+    return out;
+  }
+
+  return {PLACES, SYSTEM, system, request, forPaste, repair, problemLines, parse, screenFor, assetPrompt, STAGE_SYSTEM, stage, parseStage};
 })(typeof ZHan !== 'undefined' ? ZHan : require('./han.js'));
 if (typeof module !== 'undefined') module.exports = ZPrompt;

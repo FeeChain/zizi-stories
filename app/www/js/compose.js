@@ -235,12 +235,22 @@ const ZCompose = (() => {
   const FEET = {large: 0.97, medium: 0.955, small: 0.94};
   const DEPTH = {large: 1, medium: 2, small: 3};
 
-  /* Pure layout so it can be tested without a canvas. */
+  /* Pure layout so it can be tested without a canvas. A sticker with a spot was staged by the text
+     model looking at the background (ZPrompt.stage): it stands where the model said, as tall as it
+     said, and farther things go behind nearer ones. If the parent changed the sticker's size in 素材
+     after that, its height follows by the same ratio as the fixed sizes below. Stickers without a
+     spot (no background, no text model that sees pictures) take the fixed slots left, centre, right. */
+  const SCALE = {large: 0.66, medium: 0.36, small: 0.2};
   function layout(stickers) {
-    const large = stickers.filter(s => sizeOf(s) === 'large').length;
+    const large = stickers.filter(s => !s.spot && sizeOf(s) === 'large').length;
     const baseH = large <= 1 ? 0.66 : large === 2 ? 0.58 : 0.5;
     const used = {};
     return stickers.map(s => {
+      if (s.spot) {
+        const {x, bottom, height, air} = s.spot;
+        const resized = s.spot.size && s.size && s.spot.size !== sizeOf(s) ? SCALE[sizeOf(s)] / SCALE[sizeOf({size: s.spot.size})] : 1;
+        return {x, bottom, height: Math.min(0.95, height * resized), maxWidth: 0.9, depth: bottom, front: false, shadow: !air};
+      }
       const slot = X[s.at] ? s.at : 'center';
       const repeat = used[slot] = (used[slot] || 0) + 1;
       const shift = repeat === 1 ? 0 : (repeat % 2 ? -1 : 1) * 0.13 * Math.ceil((repeat - 1) / 2);
@@ -257,6 +267,32 @@ const ZCompose = (() => {
         shadow: !high,
       };
     });
+  }
+
+  /* A sticker's box in pixels: as tall as its spot says unless that makes it wider than allowed,
+     and moved, never cut, at the sides and top. Its foot may go below the picture, when the background
+     shows no ground (sky, treetops, the view from a window), but at least half of it stays in view. */
+  function fit(spot, ratio) {
+    let h = H * spot.height, w = h * ratio;
+    if (w > W * spot.maxWidth) { w = W * spot.maxWidth; h = w / ratio; }
+    if (h > H) { h = H; w = h * ratio; }
+    const x = Math.min(W - w / 2, Math.max(w / 2, W * spot.x));
+    const bottom = Math.min(H + h / 2, Math.max(h, H * spot.bottom));
+    return {x, bottom, w, h};
+  }
+
+  /* A small JPEG of a picture for a model to look at, and the picture's width over its height.
+     Transparent parts go light grey, so a sticker's outline shows. */
+  async function thumbnail(src, max = 768) {
+    const image = await loadImage(src);
+    const ratio = image.naturalWidth / image.naturalHeight;
+    const scale = Math.min(1, max / Math.max(image.naturalWidth, image.naturalHeight));
+    const out = canvas(Math.max(1, Math.round(image.naturalWidth * scale)), Math.max(1, Math.round(image.naturalHeight * scale)));
+    const ctx = out.getContext('2d');
+    ctx.fillStyle = '#c8c8c8';
+    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.drawImage(image, 0, 0, out.width, out.height);
+    return {url: out.toDataURL('image/jpeg', 0.8), ratio};
   }
 
   /* A soft oval under the feet, so a cut-out stands on the ground instead of floating on it. */
@@ -288,14 +324,13 @@ const ZCompose = (() => {
     for (const i of order) {
       if (!stickers[i].image) continue;
       const image = await loadImage(stickers[i].image), spot = placed[i];
-      let h = H * spot.height, w = image.naturalWidth * (h / image.naturalHeight);
-      if (w > W * spot.maxWidth) { w = W * spot.maxWidth; h = image.naturalHeight * (w / image.naturalWidth); }
-      if (spot.shadow) shadow(ctx, W * spot.x, H * spot.bottom - h * 0.015, w);
-      ctx.drawImage(image, W * spot.x - w / 2, H * spot.bottom - h, w, h);
+      const box = fit(spot, image.naturalWidth / image.naturalHeight);
+      if (spot.shadow) shadow(ctx, box.x, box.bottom - box.h * 0.015, box.w);
+      ctx.drawImage(image, box.x - box.w / 2, box.bottom - box.h, box.w, box.h);
     }
     return out.toDataURL('image/jpeg', 0.85);
   }
 
-  return {W, H, removeBackground, opaqueBounds, layout, loadImage, prepareSticker, prepareBackground, page};
+  return {W, H, removeBackground, opaqueBounds, layout, fit, thumbnail, loadImage, prepareSticker, prepareBackground, page};
 })();
 if (typeof module !== 'undefined') module.exports = ZCompose;

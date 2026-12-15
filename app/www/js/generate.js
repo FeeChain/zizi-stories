@@ -102,6 +102,15 @@ const ZGenerate = ((H, P) => {
     return {pages, newAssets: [...created.values()]};
   }
 
-  return {THEMES, themes, pick, writeStory, planAssets};
+  /* Library assets the book uses that still have no picture (they sit under 「待补图」), in the order
+     the pages first use them. They are drawn along with the new ones: a page leaves out a sticker
+     with no picture, so without this a reused boy or mother silently went missing from the book. */
+  function waiting(plan, assets) {
+    const byId = new Map(assets.map(a => [a.id, a]));
+    const ids = new Set(plan.pages.flatMap(page => [page.bg, ...page.stickers.map(s => s.asset)]).filter(Boolean));
+    return [...ids].map(id => byId.get(id)).filter(a => a && !a.image);
+  }
+
+  return {THEMES, themes, pick, writeStory, planAssets, waiting};
 })(typeof ZHan !== 'undefined' ? ZHan : require('./han.js'), typeof ZPrompt !== 'undefined' ? ZPrompt : require('./prompt.js'));
 if (typeof module !== 'undefined') module.exports = ZGenerate;
