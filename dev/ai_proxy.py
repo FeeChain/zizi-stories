@@ -9,8 +9,13 @@ environment variable on this Mac and forwards the request unchanged.
 
 In the debug APK keep the Gemini presets, change the text address to http://10.0.2.2:8791/v1beta/openai
 and the image address to http://10.0.2.2:8791/v1beta, and use the key mock-key-zizi. Only chat and
-image requests are forwarded (OpenAI-style, and Gemini's own :generateContent); nothing is logged
-but the path, status and time.
+image requests are forwarded (OpenAI-style, Gemini's own :generateContent and Model Studio's own image
+API); nothing is logged but the path, status and time.
+
+For Qwen (阿里云百炼), point it at Model Studio and use the 通义千问 presets with the addresses
+http://10.0.2.2:8792/compatible-mode/v1 (text) and http://10.0.2.2:8792/api/v1 (image):
+
+  QWEN_KEY=... ZIZI_KEY_VAR=QWEN_KEY ZIZI_UPSTREAM=https://dashscope.aliyuncs.com python3 dev/ai_proxy.py 8792
 """
 import http.server, os, sys, time, urllib.error, urllib.request
 
@@ -18,7 +23,7 @@ LOCAL_KEY = 'mock-key-zizi'
 UPSTREAM = os.environ.get('ZIZI_UPSTREAM', 'https://generativelanguage.googleapis.com')
 KEY_VAR = os.environ.get('ZIZI_KEY_VAR', 'GEMINI_API_KEY')
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8791
-ALLOWED = ('/chat/completions', '/images/generations', ':generateContent')
+ALLOWED = ('/chat/completions', '/images/generations', ':generateContent', '/multimodal-generation/generation')
 
 
 class Handler(http.server.BaseHTTPRequestHandler):

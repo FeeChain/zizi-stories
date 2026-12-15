@@ -29,8 +29,10 @@ jobs:
           yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-35" "build-tools;$BUILD_TOOLS" > /dev/null
           echo "ANDROID_BUILD_TOOLS=$ANDROID_SDK_ROOT/build-tools/$BUILD_TOOLS" >> "$GITHUB_ENV"
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
-      - name: Build the APK with a throwaway key (never published)
-        run: python3 android/build.py
+      - name: Build both apps with a throwaway key (never published)
+        run: |
+          python3 android/build.py
+          python3 android/build.py --edition gz
 
   publish:
     needs: checks
@@ -45,29 +47,39 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Is this version already published?
+      # Two apps from the same code, each with its own release: v<version> is 字字故事 (Hong Kong, Gemini)
+      # and guangzhou-v<version> is 字字故事·广州 (Qwen). Different app ids, so neither installs over the other.
+      - name: Which releases are new?
         id: version
         run: |
           version=$(python3 -c "import re; print(re.search(r'android:versionName=\"([^\"]+)\"', open('android/AndroidManifest.xml', encoding='utf-8').read()).group(1))")
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "published=yes" >> "$GITHUB_OUTPUT"
-            echo "::notice::v$version is already published. Raise the version with android/bump_version.py to publish again."
-            exit 0
-          fi
-          echo "published=no" >> "$GITHUB_OUTPUT"
-          test -f "android/notes/$version.md" || { echo "::error::android/notes/$version.md is missing. Use android/bump_version.py."; exit 1; }
+          todo=
+          for edition in hk gz; do
+            case $edition in
+              hk) tag="v$version"; notes="android/notes/$version.md" ;;
+              gz) tag="guangzhou-v$version"; notes="android/notes/guangzhou/$version.md" ;;
+            esac
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+              echo "::notice::$tag is already published. Raise the version with android/bump_version.py to publish again."
+            else
+              test -f "$notes" || { echo "::error::$notes is missing. Use android/bump_version.py."; exit 1; }
+              todo="$todo $edition"
+            fi
+          done
+          echo "todo=${todo# }" >> "$GITHUB_OUTPUT"
       - name: Android platform 35 and build-tools
-        if: steps.version.outputs.published == 'no'
+        if: steps.version.outputs.todo != ''
         run: |
           set +o pipefail
           yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-35" "build-tools;$BUILD_TOOLS" > /dev/null
           echo "ANDROID_BUILD_TOOLS=$ANDROID_SDK_ROOT/build-tools/$BUILD_TOOLS" >> "$GITHUB_ENV"
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
           echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
-      - name: Build the APK with the release key
-        if: steps.version.outputs.published == 'no'
+      - name: Build the new apps with the release key
+        if: steps.version.outputs.todo != ''
         env:
+          TODO: ${{ steps.version.outputs.todo }}
           KEYSTORE_BASE64: ${{ secrets.ZIZI_KEYSTORE_BASE64 }}
           ZIZI_KEYSTORE_PASSWORD: ${{ secrets.ZIZI_KEYSTORE_PASSWORD }}
         run: |
@@ -77,28 +89,45 @@ jobs:
           fi
           umask 077
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
-          ZIZI_KEYSTORE="$RUNNER_TEMP/release.jks" python3 android/build.py
+          for edition in $TODO; do ZIZI_KEYSTORE="$RUNNER_TEMP/release.jks" python3 android/build.py --edition "$edition"; done
           rm -f "$RUNNER_TEMP/release.jks"
-      - name: Same signing key as the phones that already have the app
-        if: steps.version.outputs.published == 'no'
+      - name: Same signing key as the phones that already have the apps
+        if: steps.version.outputs.todo != ''
+        env:
+          TODO: ${{ steps.version.outputs.todo }}
         run: |
-          apk="build/android/zizi-stories-$VERSION.apk"
-          got=$("$ANDROID_BUILD_TOOLS/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
           want=$(tr -d ' \n' < android/release-cert.sha256)
-          if [ "$got" != "$want" ]; then
-            echo "::error::The APK is signed with $got but phones trust $want. Updates would fail, so nothing was published."
-            exit 1
-          fi
-      - name: Publish the GitHub Release and check the upload
-        if: steps.version.outputs.published == 'no'
+          for edition in $TODO; do
+            case $edition in
+              hk) apk="build/android/zizi-stories-$VERSION.apk" ;;
+              gz) apk="build/android-gz/zizi-stories-guangzhou-$VERSION.apk" ;;
+            esac
+            got=$("$ANDROID_BUILD_TOOLS/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+            if [ "$got" != "$want" ]; then
+              echo "::error::$apk is signed with $got but phones trust $want. Updates would fail, so nothing was published."
+              exit 1
+            fi
+          done
+      - name: Publish each app's GitHub Release and check the upload
+        if: steps.version.outputs.todo != ''
+        env:
+          TODO: ${{ steps.version.outputs.todo }}
         run: |
-          mkdir dist
-          cp "build/android/zizi-stories-$VERSION.apk" dist/
-          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
           pre=
           case "$VERSION" in *-preview*|*-alpha*|*-beta*|*-rc*) pre=--prerelease ;; esac
-          gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "字字故事 $VERSION" --notes-file "android/notes/$VERSION.md" $pre
-          mkdir check
-          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --dir check
-          (cd check && sha256sum -c SHA256SUMS.txt)
+          for edition in $TODO; do
+            case $edition in
+              # The Hong Kong app stays the repository's "Latest" release; the Guangzhou app never takes it.
+              hk) tag="v$VERSION"; apk="build/android/zizi-stories-$VERSION.apk"; title="字字故事 $VERSION"; notes="android/notes/$VERSION.md"; latest=--latest ;;
+              gz) tag="guangzhou-v$VERSION"; apk="build/android-gz/zizi-stories-guangzhou-$VERSION.apk"; title="字字故事·广州 $VERSION"; notes="android/notes/guangzhou/$VERSION.md"; latest=--latest=false ;;
+            esac
+            [ -n "$pre" ] && latest=
+            mkdir "dist-$edition"
+            cp "$apk" "dist-$edition/"
+            (cd "dist-$edition" && sha256sum *.apk > SHA256SUMS.txt)
+            gh release create "$tag" "dist-$edition"/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "$title" --notes-file "$notes" $pre $latest
+            mkdir "check-$edition"
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "check-$edition"
+            (cd "check-$edition" && sha256sum -c SHA256SUMS.txt)
+          done

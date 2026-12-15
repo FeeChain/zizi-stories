@@ -221,6 +221,94 @@ test('removeBackground leaves busy or already transparent images alone', () => {
   assert.equal(C.removeBackground(clear), false);
 });
 
+test('stickers are drawn on a screen that does not share their colour', () => {
+  const screen = (name, prompt) => P.screenFor({name, prompt});
+  assert.equal(screen('小男孩', '穿红色短裤和白色背心'), 'blue');      // Skin and hair stay natural on blue.
+  assert.equal(screen('妈妈', '穿浅粉色上衣'), 'blue');
+  assert.equal(screen('爷爷', '穿绿色上衣'), 'blue');
+  assert.equal(screen('小女孩', '穿蓝色牛仔裤'), 'magenta');          // Never on the colour they wear.
+  assert.equal(screen('奶奶', '穿粉色上衣和蓝色裤子'), 'green');
+  assert.equal(screen('大熊猫', '一只大熊猫，坐着'), 'magenta');
+  assert.equal(screen('浅橘色小猫', '一只浅橘色的小猫'), 'magenta');
+  assert.equal(screen('小白兔', '一只白色的小兔子'), 'green');        // Magenta turned white fur pink.
+  assert.equal(screen('一碗白米饭', '白色瓷碗'), 'green');
+  assert.equal(screen('粉色气球', '一个粉色的气球'), 'green');
+  assert.equal(screen('小青蛙', '一只绿色的小青蛙'), 'blue');
+  assert.equal(screen('一盆桃花', '粉色的桃花'), 'blue');            // Flowers come with leaves.
+  assert.equal(screen('年桔', '绿叶上挂满橙色的小金桔'), 'blue');
+  assert.equal(screen('积木塔', '红黄蓝绿几种颜色'), 'magenta');      // Green and blue both.
+  assert.match(P.assetPrompt({kind: 'sticker', name: '小青蛙', prompt: '绿色的小青蛙'}), /纯蓝色（#0000FF/);
+  assert.match(P.assetPrompt({kind: 'sticker', name: '小女孩', prompt: '粉色裙子'}), /穿着鞋的全身，从头顶到鞋底.*纯蓝色（#0000FF/);
+  assert.match(P.assetPrompt({kind: 'sticker', name: '小白兔', prompt: '白色的小兔子'}), /纯绿色（#00FF00/);
+  assert.doesNotMatch(P.assetPrompt({kind: 'sticker', name: '小青蛙', prompt: '绿色的小青蛙'}, {transparent: true}), /纯蓝色|纯绿色|纯品红色/);
+});
+
+// A sticker as Qwen draws it on a green screen (its green is not quite pure): a white subject with a
+// soft shadow under it, an opening through it, a green-leaning eye, a pocket of screen seen through
+// hair (part screen, with the screen itself showing in its middle), and a stray speck.
+const GREEN = [6, 226, 10];
+const mix = (a, b, t) => a.map((v, c) => Math.round(v * t + b[c] * (1 - t)));
+function onScreen(screen, subject) {
+  return picture(60, 60, (x, y) => {
+    if (x === 5 && y === 5) return [200, 40, 40];                                    // speck
+    const d = Math.hypot(x - 30, y - 26);
+    if (d < 4 && y > 14 && y < 40 && Math.abs(x - 30) < 3) return screen;            // the opening
+    if (Math.hypot(x - 22, y - 22) < 1.5) return [90, 170, 60];                      // green-leaning eye
+    if (x === 35 && y === 31) return screen;                                         // the pocket: screen
+    if (Math.hypot(x - 35, y - 31) < 1.8) return mix(subject, screen, 0.55);         // seen through hair
+    if (d < 13) return subject;
+    if (d < 14) return mix(subject, screen, 0.5);                                    // the outline: half each
+    if (Math.hypot((x - 30) / 2, y - 41) < 4) return screen.map(v => Math.round(v * 0.62)); // shadow below
+    return screen;
+  });
+}
+
+test('removeBackground cuts a green screen by hue: shadow, opening and speck go, the subject stays', () => {
+  const img = onScreen(GREEN, [246, 246, 244]);
+  assert.equal(C.removeBackground(img), true);
+  const px = (x, y) => Array.from(img.data.slice((y * 60 + x) * 4, (y * 60 + x) * 4 + 4));
+  assert.equal(px(0, 0)[3], 0);
+  assert.equal(px(30, 41)[3], 0, 'shadow');
+  assert.equal(px(30, 26)[3], 0, 'opening');
+  assert.equal(px(5, 5)[3], 0, 'speck');
+  assert.equal(px(22, 22)[3], 255, 'eye');
+  assert.equal(px(35, 31)[3], 0, 'screen in the pocket');
+  const hair = px(34, 31);
+  assert.ok(hair[3] > 60 && hair[3] < 200, `pocket is part see-through: ${hair}`);
+  assert.ok(hair[1] - Math.max(hair[0], hair[2]) < 10, `pocket is not green: ${hair}`);
+  assert.equal(px(20, 30)[3], 255, 'white subject');
+  assert.deepEqual(px(20, 30).slice(0, 3), [246, 246, 244]);
+  const box = C.opaqueBounds(img);
+  assert.ok(box.x >= 16 && box.y >= 12 && box.w <= 29 && box.h <= 29, JSON.stringify(box));
+});
+
+test('removeBackground unmixes the outline: half-screen pixels are half see-through, in the subject colour', () => {
+  for (const subject of [[226, 140, 70], [20, 18, 22]]) {  // orange fur, black fur
+    const img = onScreen(GREEN, subject);
+    C.removeBackground(img);
+    const edge = [];
+    for (let y = 0; y < 60; y++) for (let x = 0; x < 60; x++) {
+      const d = Math.hypot(x - 30, y - 26);
+      if (d >= 13 && d < 14) edge.push(Array.from(img.data.slice((y * 60 + x) * 4, (y * 60 + x) * 4 + 4)));
+    }
+    for (const [r, g, b, a] of edge) {
+      assert.ok(a > 90 && a < 170, `alpha ${a} for ${subject}`);
+      assert.ok(Math.abs(r - subject[0]) + Math.abs(g - subject[1]) + Math.abs(b - subject[2]) < 20, `colour ${[r, g, b]} for ${subject}`);
+    }
+  }
+});
+
+test('removeBackground keeps a green subject on a blue screen and red blocks on magenta', () => {
+  const blue = onScreen([3, 44, 220], [70, 170, 60]);
+  assert.equal(C.removeBackground(blue), true);
+  assert.equal(blue.data[(30 * 60 + 20) * 4 + 3], 255);
+  assert.equal(blue.data[3], 0);
+  const magenta = onScreen([243, 11, 181], [220, 30, 40]);
+  assert.equal(C.removeBackground(magenta), true);
+  assert.equal(magenta.data[(30 * 60 + 20) * 4 + 3], 255);
+  assert.equal(magenta.data[(41 * 60 + 30) * 4 + 3], 0, 'shadow on magenta');
+});
+
 test('layout spreads stickers that share a spot and keeps small props in front', () => {
   const spots = C.layout([{at: 'center'}, {at: 'center'}, {at: 'left', size: 'small'}]);
   assert.notEqual(spots[0].x, spots[1].x);
@@ -240,6 +328,83 @@ test('layout follows real sizes: a bird in a tree is small and up high, a dog is
   assert.ok(bird.depth < boy.depth && boy.depth < dog.depth, 'high things behind, smaller things in front');
 });
 
+test('a book draws library stickers still waiting for a picture, once each, in page order', () => {
+  const assets = [
+    {id: 'st_boy', kind: 'sticker', name: '男孩', image: null},
+    {id: 'st_mom', kind: 'sticker', name: '妈妈', image: 'data:image/png;base64,AA'},
+    {id: 'bg_bus', kind: 'bg', name: '巴士', image: null},
+    {id: 'st_bird', kind: 'sticker', name: '小鸟', image: null},
+  ];
+  const story = P.parse(JSON.stringify({title: '坐巴士', pages: [
+    {lines: ['我上车。'], background: {id: 'bg_bus'}, stickers: [{id: 'st_boy', at: 'left'}, {id: 'st_mom', at: 'right'}]},
+    {lines: ['我看小鸟。'], background: {id: 'bg_bus'}, stickers: [{id: 'st_boy', at: 'left'}, {new: 'n1', name: '小狗', prompt: '小狗'}]},
+  ]}));
+  const plan = G.planAssets(story, assets, kind => `${kind}_new`);
+  const waiting = G.waiting(plan, assets);
+  assert.deepEqual(waiting.map(a => a.id), ['bg_bus', 'st_boy'], 'the bird is not in this book; mother has a picture; the new dog is drawn anyway');
+  assert.equal(waiting[1], assets[0], 'the library object itself, so drawing it fills the library');
+});
+
+test('staging: the model is shown the page and its stickers, and its answer becomes spots', () => {
+  const text = P.stage({lines: ['妈妈，你看小猫。'], background: '客厅', shown: true, stickers: [
+    {name: '女孩', prompt: '黄色连衣裙的女孩', ratio: 0.38}, {name: '茶杯', prompt: '茶杯', ratio: 1.1}]});
+  assert.match(text, /第一张图是这一页的背景，后面的图依次是贴纸 0、1/);
+  assert.match(text, /「妈妈，你看小猫。」/);
+  assert.match(text, /0：女孩（黄色连衣裙的女孩）。宽是高的 0\.38 倍。/);
+  assert.match(text, /1：茶杯。宽是高的 1\.10 倍。/);
+  assert.match(text, /脚踩在看得见的地面/);
+  assert.match(text, /放在桌面上/);
+  assert.match(text, /不要总是一左一右/);
+  assert.match(text, /看不到地面的.*只露出上半身/);
+  assert.doesNotMatch(P.stage({lines: ['我'], stickers: [{name: '鸟'}]}), /后面的图/);
+  const spots = P.parseStage('```json\n{"stickers":[{"i":1,"x":800,"y":700,"h":90},{"i":0,"x":300,"y":950,"h":480},{"i":5,"x":1,"y":1,"h":100}]}\n```', 2);
+  assert.deepEqual(spots, [{x: 0.3, bottom: 0.95, height: 0.48, air: false}, {x: 0.8, bottom: 0.7, height: 0.09, air: false}]);
+  const partial = P.parseStage('{"stickers":[{"x":120,"y":2000,"h":500,"air":true},{"i":1,"x":"a","y":1,"h":1}]}', 2);
+  assert.deepEqual(partial, [{x: 0.12, bottom: 1.5, height: 0.5, air: true}, null], 'no index: taken in order; nonsense left out; feet at most half a picture below');
+  assert.throws(() => P.parseStage('我不知道', 2), /看不懂/);
+  assert.throws(() => P.parseStage('{"stickers":[{"i":0,"x":1,"y":1,"h":5000}]}', 1), /没有可用的位置/);
+});
+
+test('staged stickers stand where the model said, farther ones behind, always whole in the picture', () => {
+  const [mom, cup, bird] = C.layout([
+    {at: 'left', size: 'large', spot: {x: 0.3, bottom: 0.95, height: 0.6, air: false, size: 'large'}},
+    {at: 'right', size: 'small', spot: {x: 0.8, bottom: 0.7, height: 0.09, air: false, size: 'small'}},
+    {at: 'right', size: 'small', spot: {x: 0.2, bottom: 0.4, height: 0.1, air: true, size: 'small'}},
+  ]);
+  assert.deepEqual([mom.x, mom.bottom, mom.height], [0.3, 0.95, 0.6]);
+  assert.deepEqual([cup.x, cup.bottom, cup.height], [0.8, 0.7, 0.09], 'on the table, not at the feet line');
+  assert.ok(bird.depth < cup.depth && cup.depth < mom.depth, 'drawn far to near');
+  assert.equal(bird.shadow, false);
+  assert.equal(mom.shadow, true);
+  // Made smaller in 素材 after staging: scaled like the fixed sizes, not asked again.
+  const [smaller] = C.layout([{size: 'medium', spot: {x: 0.5, bottom: 0.9, height: 0.66, size: 'large'}}]);
+  assert.ok(Math.abs(smaller.height - 0.36) < 1e-9);
+  // Pushed back inside: a wide sticker at the right edge, a tall one near the top.
+  const edge = C.fit({x: 0.98, bottom: 0.9, height: 0.5, maxWidth: 0.9}, 1);
+  assert.equal(edge.x + edge.w / 2, C.W);
+  const tall = C.fit({x: 0.5, bottom: 0.3, height: 0.6, maxWidth: 0.9}, 0.4);
+  assert.equal(tall.bottom - tall.h, 0);
+  // No ground in the background: the feet go below the edge, but half the sticker stays in view.
+  const sky = C.fit({x: 0.5, bottom: 1.3, height: 0.5, maxWidth: 0.9}, 0.4);
+  assert.equal(sky.bottom, 1.25 * C.H);
+  assert.equal(C.fit({x: 0.5, bottom: 1.2, height: 0.6, maxWidth: 0.9}, 0.4).bottom, 1.2 * C.H);
+  // Mixed with an unstaged sticker, the fixed sizes count only the unstaged ones.
+  assert.equal(C.layout([{at: 'left', spot: {x: 0.2, bottom: 0.9, height: 0.5}}, {at: 'right'}])[1].height, 0.66);
+});
+
+test('pictures go into a chat message in each protocol\'s own shape; quick asks for less thinking', () => {
+  const parts = [{image: 'data:image/jpeg;base64,QUJD'}, {text: '看图'}];
+  assert.deepEqual(Pr.withImages({preset: 'qwen'}, parts), [{type: 'image_url', image_url: {url: 'data:image/jpeg;base64,QUJD'}}, {type: 'text', text: '看图'}]);
+  assert.deepEqual(Pr.withImages({preset: 'claude'}, parts), [{type: 'image', source: {type: 'base64', media_type: 'image/jpeg', data: 'QUJD'}}, {type: 'text', text: '看图'}]);
+  const gemini = {preset: 'gemini', base: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-flash-latest'};
+  assert.equal(Pr.chatRequest(gemini, 's', [], {quick: true}).body.reasoning_effort, 'low');
+  assert.equal(Pr.chatRequest(gemini, 's', []).body.reasoning_effort, undefined, 'stories keep their thinking');
+  const qwen = Pr.chatRequest({preset: 'qwen', base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen3.8-max'}, 's', [], {quick: true}).body;
+  assert.equal(qwen.enable_thinking, false);
+  assert.equal(qwen.reasoning_effort, undefined);
+  assert.deepEqual(Pr.chatRequest({preset: 'claude', base: 'https://api.anthropic.com', model: 'claude-opus-5-5'}, 's', [], {quick: true}).body.output_config, {effort: 'low'});
+});
+
 test('the model gives sizes and high places; new stickers remember their size', () => {
   const raw = JSON.stringify({title: '看小鸟', pages: [
     {lines: ['我看树上的小鸟。'], background: null, stickers: [{new: 'n1', name: '男孩', prompt: '男孩', at: 'left', size: 'large'}, {new: 'n2', name: '小鸟', prompt: '黄色小鸟', at: 'right', size: 'small', high: true}]},
@@ -256,6 +421,37 @@ test('the model gives sizes and high places; new stickers remember their size', 
   assert.deepEqual(plan.pages[0].stickers[1], {asset: bird.id, at: 'right', size: 'small', high: true});
   assert.match(P.SYSTEM, /"high":true/);
   assert.match(P.SYSTEM, /鸟、皮球、杯子这类小东西写 "small"/);
+});
+
+test('a book that cannot be read back is left out; words, pictures and other books still load', async () => {
+  // A stand-in for the phone's IndexedDB where one book's large value was lost.
+  const data = {items: [{id: 'w1', text: '山', level: 'known', createdAt: '2026-01-01T00:00:00Z'}], assets: [], settings: [],
+    stories: [{id: 'b_ok', title: '看花', createdAt: '2026-01-02T00:00:00Z', pages: []}, {id: 'b_lost', title: '坐巴士', createdAt: '2026-01-03T00:00:00Z', pages: []}]};
+  const lost = new Set(['b_lost']);
+  const later = f => setTimeout(f, 0);
+  const db = {objectStoreNames: {contains: () => true}, transaction(name) {
+    const tx = {}, request = {};
+    const answer = (fails, value) => { later(() => { if (fails) tx.onerror && tx.onerror(); else { request.result = value; tx.oncomplete(); } }); return request; };
+    tx.objectStore = () => ({
+      getAll: () => answer(data[name].some(r => lost.has(r.id)), data[name]),
+      getAllKeys: () => answer(false, data[name].map(r => r.id)),
+      get: id => answer(lost.has(id), data[name].find(r => r.id === id)),
+    });
+    return tx;
+  }};
+  const saved = global.indexedDB;
+  global.indexedDB = {open() { const request = {}; later(() => { request.result = db; request.onsuccess(); }); return request; }};
+  try {
+    const store = S.create(S.indexed('test'));
+    assert.deepEqual((await store.stories()).map(b => b.title), ['看花']);
+    assert.equal(store.unreadable().stories, 1);
+    assert.equal((await store.items()).length, 1);
+    assert.equal(store.unreadable().items, 0);
+    lost.clear();
+    assert.equal((await store.stories()).length, 2);
+    assert.equal(store.unreadable().stories, 0, 'the count is for the last read only');
+    assert.deepEqual(S.create(S.memory()).unreadable(), {});
+  } finally { global.indexedDB = saved; }
 });
 
 test('store keeps two levels, settings defaults and validates backups', async () => {
@@ -278,7 +474,8 @@ test('store keeps two levels, settings defaults and validates backups', async ()
 
   const backup = await store.exportAll();
   backup.assets = [{id: 'st_1', kind: 'sticker', name: '熊', image: 'data:image/png;base64,AAAA', createdAt: 'x'}, {id: 'st_2', kind: 'sticker', name: '坏', image: '" onerror="alert(1)'}];
-  backup.stories = [{id: 's1', title: '书', createdAt: 'x', pages: [{lines: ['我'], picture: 'javascript:alert(1)', stickers: [{asset: 'st_1', at: 'up'}]}]}];
+  backup.stories = [{id: 's1', title: '书', createdAt: 'x', pages: [{lines: ['我'], picture: 'javascript:alert(1)', stickers: [{asset: 'st_1', at: 'up'},
+    {asset: 'st_2', at: 'left', spot: {x: 0.4, bottom: 1.2, height: 0.5, air: 'yes', size: 'small', extra: 1}}, {asset: 'st_3', at: 'left', spot: {x: 2, bottom: 0.5, height: 0.5}}]}]}];
   backup.items.push({id: 'bad', text: 'abc', level: 'known'});
   const fresh = S.create(S.memory());
   const counts = await fresh.importAll(backup);
@@ -287,6 +484,8 @@ test('store keeps two levels, settings defaults and validates backups', async ()
   const saved = await fresh.story('s1');
   assert.equal(saved.pages[0].picture, null);
   assert.equal(saved.pages[0].stickers[0].at, 'center');
+  assert.deepEqual(saved.pages[0].stickers[1].spot, {x: 0.4, bottom: 1.2, height: 0.5, air: false, size: 'small'}, 'a staged spot survives a backup');
+  assert.equal(saved.pages[0].stickers[2].spot, undefined, 'a spot off the picture is dropped');
   await assert.rejects(fresh.importAll({format: 'other'}), /备份/);
   await assert.rejects(fresh.importAll({format: 'zizi-stories-backup', version: 1, items: [{id: 'x', text: '<img>', level: 'known'}]}), /没有能用/);
 
@@ -315,7 +514,7 @@ test('one sentence a page, and the Hong Kong setting is asked for', () => {
   assert.match(P.assetPrompt({kind: 'bg', name: '港铁', prompt: '港铁车厢'}), /香港的场景.*横向/);
   assert.match(P.assetPrompt({kind: 'sticker', name: '小狗', prompt: '黄色小狗'}, {transparent: true}), /透明背景.*alpha/);
   assert.doesNotMatch(P.assetPrompt({kind: 'sticker', name: '小狗', prompt: '黄色小狗'}, {transparent: true}), /白色背景/);
-  assert.match(P.assetPrompt({kind: 'sticker', name: '小狗', prompt: '黄色小狗'}), /纯白色背景/);
+  assert.match(P.assetPrompt({kind: 'sticker', name: '小狗', prompt: '黄色小狗'}), /穿着鞋的全身，从头顶到鞋底.*悬在画面中间.*一整片纯品红色（#FF00FF.*没有任何阴影/);
   assert.match(system, /明亮、浅一点的颜色/);
   assert.equal(P.assetPrompt({kind: 'bg', name: '家', prompt: '香港的家里。'}), '香港的家里。画面明亮，光线充足，颜色明快。这是香港的场景。一张横向的场景背景图，画面里不要有人物和动物，不要文字。');
   assert.match(P.assetPrompt({kind: 'sticker', name: '小狗', prompt: '黄色小狗。'}, {transparent: true}), /^黄色小狗。光线明亮，颜色明快。画面里只有/);
@@ -338,4 +537,115 @@ test('simplified is the default script; traditional stays available underneath',
   assert.equal(result.report.ok, true);
   assert.deepEqual(result.report.borrowed, ['來', '了']);
   assert.equal(H.check({title: '小猫', pages: [{lines: ['小猫来了。']}]}, {items}).ok, false);
+});
+
+test('Guangzhou: stories, themes and backgrounds; anything else stays Hong Kong', async () => {
+  const gz = P.system('gz');
+  assert.match(gz, /故事发生在广州/);
+  assert.match(gz, /用广州真实的地名/);
+  assert.match(gz, /背景画广州真实的地方/);
+  assert.doesNotMatch(gz, /香港/);
+  assert.match(gz, /每页只写一句话/);
+  assert.equal(P.system('hk'), P.SYSTEM);
+  assert.equal(P.system(undefined), P.SYSTEM);
+  assert.equal(P.system('mars'), P.SYSTEM);
+  assert.match(P.forPaste({items: lib('我'), pages: 4, place: 'gz'}), /故事发生在广州/);
+  assert.match(P.forPaste({items: lib('我'), pages: 4}), /故事发生在香港/);
+  assert.match(P.assetPrompt({kind: 'bg', name: '珠江', prompt: '珠江边'}, {place: 'gz'}), /这是广州的场景。一张横向/);
+  assert.match(P.assetPrompt({kind: 'bg', name: '家', prompt: '家里'}), /这是香港的场景/);
+  assert.ok(G.themes('gz').includes('去喝早茶') && !G.themes('gz').includes('坐叮叮车'));
+  assert.equal(G.themes('hk'), G.THEMES);
+  assert.equal(G.themes(undefined), G.THEMES);
+  let asked = null;
+  const reply = JSON.stringify({title: '我', pages: [{lines: ['我。'], background: null, stickers: []}]});
+  const result = await G.writeStory({chat: async system => { asked = system; return reply; }, items: lib('我'), pages: 1, place: 'gz'});
+  assert.equal(result.report.ok, true);
+  assert.equal(asked, gz);
+  await G.writeStory({chat: async system => { asked = system; return reply; }, items: lib('我'), pages: 1});
+  assert.equal(asked, P.SYSTEM);
+});
+
+test('each app starts with its place and the services that work there; Guangzhou needs one key', () => {
+  const origin = url => new URL(url).origin;
+  assert.deepEqual(Object.keys(P.PLACES).sort(), [...S.PLACES].sort());
+  assert.deepEqual(Object.keys(S.START).sort(), [...S.PLACES].sort());
+  for (const place of S.PLACES) {
+    assert.ok(G.themes(place).length >= 10, place);
+    const start = S.defaults(place);
+    assert.equal(start.place, place);
+    const text = Pr.TEXT_PRESETS.find(p => p.id === start.text.preset), image = Pr.IMAGE_PRESETS.find(p => p.id === start.image.preset);
+    assert.ok(text && image, place);
+    assert.deepEqual([start.text.base, start.text.model], [text.base, text.model], place);
+    assert.deepEqual([start.image.base, start.image.model], [image.base, image.model], place);
+    assert.equal(origin(start.image.base), origin(start.text.base), `${place}: one key for text and pictures`);
+  }
+  const gz = S.defaults('gz');
+  assert.deepEqual([gz.text.preset, gz.text.model, gz.image.preset, gz.image.model], ['qwen', 'qwen3.8-max', 'qwen', 'qwen-image-3.0-pro']);
+  assert.equal(origin(gz.text.base), 'https://dashscope.aliyuncs.com');
+  const chat = Pr.chatRequest(gz.text, 'system', [{role: 'user', content: 'hi'}]);
+  assert.equal(chat.body.enable_thinking, false);
+  assert.deepEqual(chat.body.response_format, {type: 'json_object'});
+  assert.equal(Pr.chatRequest({preset: 'deepseek', base: 'https://api.deepseek.com', model: 'deepseek-chat'}, 's', []).body.enable_thinking, undefined);
+});
+
+test('Qwen pictures go through Model Studio\'s own API and come back as an https link', () => {
+  const config = {preset: 'qwen', base: 'https://dashscope.aliyuncs.com/api/v1', model: 'qwen-image-x'};
+  const bg = Pr.imageRequest(config, '珠江边', 'bg'), sticker = Pr.imageRequest(config, '小狗', 'sticker');
+  assert.equal(bg.url, 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation');
+  assert.equal(bg.auth, 'bearer');
+  assert.deepEqual(bg.body.input.messages, [{role: 'user', content: [{text: '珠江边'}]}]);
+  assert.deepEqual(bg.body.parameters, {size: '1472*1104', n: 1, watermark: false, prompt_extend: false});
+  assert.equal(sticker.body.parameters.size, '1024*1024');
+  assert.equal(sticker.body.model, 'qwen-image-x');
+  assert.equal(Pr.transparentStickers(Pr.preset(Pr.IMAGE_PRESETS, 'qwen')), false);
+  const link = 'https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/a.png?Expires=1&Signature=x';
+  const ok = {output: {choices: [{finish_reason: 'stop', message: {role: 'assistant', content: [{image: link}]}}]}, usage: {image_count: 1}};
+  assert.deepEqual(Pr.imageResult(200, JSON.stringify(ok)), {url: link});
+  const plain = {output: {choices: [{finish_reason: 'stop', message: {content: [{image: 'http://example.com/a.png'}]}}]}};
+  assert.throws(() => Pr.imageResult(200, JSON.stringify(plain)), /没有返回图片/);
+  const refused = {output: {choices: [{finish_reason: 'content_filter', message: {content: []}}]}};
+  assert.throws(() => Pr.imageResult(200, JSON.stringify(refused)), /没有画这张图（content_filter）/);
+  assert.throws(() => Pr.imageResult(400, JSON.stringify({code: 'DataInspectionFailed', message: 'Input data may contain inappropriate content.'})), /AI 服务返回错误（400）。Input data may contain inappropriate/);
+  assert.throws(() => Pr.imageResult(401, JSON.stringify({code: 'InvalidApiKey', message: 'Invalid API-key provided.'})), /Key 无效/);
+});
+
+test('the Hong Kong app is the default; old settings and backups stay Hong Kong', async () => {
+  assert.deepEqual(require('../app/www/js/edition.js'), {id: 'hk', name: '字字故事'});
+  assert.deepEqual(S.DEFAULTS, S.defaults('hk'));
+  assert.deepEqual(S.defaults(undefined), S.defaults('hk'));
+  assert.equal(S.defaults('hk').text.preset, 'gemini');
+  const fresh = S.create(S.memory());
+  assert.equal((await fresh.settings()).place, 'hk');
+  await fresh.saveSettings({...(await fresh.settings()), place: 'gz'});
+  assert.equal((await fresh.settings()).place, 'gz');
+  const backend = S.memory();
+  await backend.put('settings', {id: 'main', keyPolicy: 'saved', reader: {textPosition: 'above'}});
+  assert.equal((await S.create(backend).settings()).place, 'hk');
+  await backend.put('settings', {id: 'main', place: 'mars'});
+  assert.equal((await S.create(backend).settings()).place, 'hk');
+  const backup = place => ({format: 'zizi-stories-backup', version: 1, items: lib('我'), assets: [], stories: [], settings: {...(place ? {place} : {}), reader: {textPosition: 'below'}}});
+  for (const [place, expected] of [[undefined, 'hk'], ['gz', 'gz'], ['mars', 'hk']]) {
+    const store = S.create(S.memory());
+    await store.importAll(backup(place));
+    assert.equal((await store.settings()).place, expected, String(place));
+  }
+});
+
+test('the version under Settings is the app version', () => {
+  const fs = require('node:fs'), path = require('node:path');
+  const manifest = fs.readFileSync(path.join(__dirname, '../android/AndroidManifest.xml'), 'utf8').match(/android:versionName="([^"]+)"/)[1];
+  assert.ok(fs.readFileSync(path.join(__dirname, '../app/www/js/app.js'), 'utf8').includes(`const VERSION = '${manifest}';`));
+});
+
+test('a busy picture service is asked again, waiting longer each time, then the answer is passed on', async () => {
+  const run = async statuses => {
+    const waits = [], told = [], left = [...statuses];
+    const response = await Pr.whileBusy(async () => ({status: left.shift(), text: '{}'}), {sleep: async ms => { waits.push(ms); }, onWait: ms => told.push(ms)});
+    return {status: response.status, waits, told, sent: statuses.length - left.length};
+  };
+  assert.deepEqual(await run([200]), {status: 200, waits: [], told: [], sent: 1});
+  assert.deepEqual(await run([429, 429, 200]), {status: 200, waits: [8000, 15000], told: [8000, 15000], sent: 3});
+  assert.deepEqual(await run([429, 500]), {status: 500, waits: [8000], told: [8000], sent: 2});
+  const gaveUp = await run([429, 429, 429, 429, 429, 429]);
+  assert.deepEqual([gaveUp.status, gaveUp.sent, gaveUp.waits], [429, 5, [8000, 15000, 30000, 45000]]);
 });

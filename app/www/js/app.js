@@ -2,7 +2,8 @@
 /* Screens. Every value that came from the library, the AI or a backup is escaped before it
    reaches innerHTML. */
 (() => {
-  const H = ZHan, P = ZPrompt, Pr = ZProviders, G = ZGenerate, C = ZCompose, St = ZStore, B = ZBridge;
+  const H = ZHan, P = ZPrompt, Pr = ZProviders, G = ZGenerate, C = ZCompose, St = ZStore, B = ZBridge, E = ZEdition;
+  const VERSION = '0.2.0'; // android/bump_version.py keeps this equal to the app version.
   const $ = selector => document.querySelector(selector);
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 
@@ -22,6 +23,8 @@
   // The script the child reads; the text and the 万能字 follow it. Version 1: simplified only, whatever
   // an earlier build may have saved; traditional comes back with its own setting later.
   const script = () => 'hans';
+  // Where the stories happen: the app's own place unless the parent changed it in 「设置」.
+  const place = () => state.settings.place || 'hk';
   const textLang = () => script() === 'hans' ? 'zh-Hans' : 'zh-HK';
   const seg = (path, options, value, number = false) => `<div class="seg">${options.map(([v, label]) =>
     `<button data-action="set" data-path="${esc(path)}" data-value="${esc(v)}"${number ? ' data-number="1"' : ''} class="${String(v) === String(value) ? 'on' : ''}">${esc(label)}</button>`).join('')}</div>`;
@@ -114,7 +117,7 @@
     return bar('编故事') + `
       <section class="card"><h2>这次要练的字</h2>${seg('make.targetMode', [['random', '随机'], ['pick', '自己挑'], ['none', '不指定']], m.targetMode)}${targets}</section>
       <section class="card"><h2>主题</h2>${seg('make.themeMode', [['random', '随机'], ['custom', '自己写']], m.themeMode)}
-        ${m.themeMode === 'custom' ? `<input class="field" data-setting="make.theme" value="${esc(m.theme)}" placeholder="比如：坐港铁去海洋公园" maxlength="60">` : ''}</section>
+        ${m.themeMode === 'custom' ? `<input class="field" data-setting="make.theme" value="${esc(m.theme)}" placeholder="${place() === 'gz' ? '比如：坐地铁去动物园' : '比如：坐港铁去海洋公园'}" maxlength="60">` : ''}</section>
       <section class="card"><h2>页数</h2>${seg('make.pages', [[4, '4'], [5, '5'], [6, '6'], [7, '7'], [8, '8']], m.pages, true)}</section>
       <section class="card"><h2>文字</h2>${seg('make.textMode', [['auto', '自动生成'], ['paste', '复制粘贴']], m.textMode)}${textNote}</section>
       <section class="card"><h2>新素材的图</h2>${seg('make.imageMode', [['auto', '自动生成'], ['later', '之后自己补']], m.imageMode)}${imageNote}</section>
@@ -134,17 +137,20 @@
       return `<li><p class="draft-line" lang="${textLang()}">${page.lines.map(esc).join('')}</p>${parts.length ? `<p class="hint">${esc(parts.join('　'))}</p>` : ''}</li>`;
     }).join('');
     const draws = options.imageMode === 'auto' && !imageProblem();
+    const waiting = G.waiting(plan, state.assets), count = plan.newAssets.length + waiting.length;
+    const names = list => list.map(a => a.name).join('、');
+    const which = [plan.newAssets.length && `新的：${names(plan.newAssets)}`, waiting.length && `素材库里还没有图的：${names(waiting)}`].filter(Boolean).join('；');
     const notes = [];
     if (report.borrowed && report.borrowed.length) notes.push(`用到了万能字：${report.borrowed.join('、')}`);
-    notes.push(!plan.newAssets.length ? '图都可以用已有的素材拼，不用新画。'
-      : draws ? `要新画 ${plan.newAssets.length} 张图：${plan.newAssets.map(a => a.name).join('、')}。`
-      : `有 ${plan.newAssets.length} 个新素材（${plan.newAssets.map(a => a.name).join('、')}），先空着，之后在「素材」里补图。`);
+    notes.push(!count ? '图都可以用已有的素材拼，不用新画。'
+      : draws ? `要画 ${count} 张图（${which}）。`
+      : `有 ${count} 张图还没有（${which}），先空着，之后在「素材」里补图。`);
     return bar('编故事') + `
       <section class="card draft"><h2>「${esc(story.title)}」</h2>
         <ol class="draft-pages">${pages}</ol>
         ${notes.map(n => `<p class="hint">${esc(n)}</p>`).join('')}
         <div class="row"><button data-action="draft-drop">不要了</button><button data-action="draft-again">换一稿</button>
-          <button class="primary" data-action="draft-use">${draws && plan.newAssets.length ? '就用这个，开始画图' : '就用这个'}</button></div>
+          <button class="primary" data-action="draft-use">${draws && count ? '就用这个，开始画图' : '就用这个'}</button></div>
       </section>${viewLog()}`;
   }
 
@@ -249,6 +255,8 @@
   function viewSettings() {
     const t = state.settings.text, im = state.settings.image;
     return bar('设置') + `
+      <section class="card"><h2>故事发生在</h2>${seg('place', St.PLACES.map(id => [id, P.PLACES[id].name]), place())}
+        <p class="hint">故事和背景图按这个地方来写、来画。在内地用，「文字 AI」和「图片 AI」都选「通义千问」，不用翻墙。</p></section>
       <section class="card"><h2>文字 AI</h2>
         <label class="field-label">服务${select('text.preset', Pr.TEXT_PRESETS.map(p => [p.id, p.name]), t.preset)}</label>
         <label class="field-label">地址<input class="field" data-setting="text.base" value="${esc(t.base)}" inputmode="url" autocapitalize="off" spellcheck="false"></label>
@@ -260,7 +268,7 @@
         <label class="field-label">服务${select('image.preset', Pr.IMAGE_PRESETS.map(p => [p.id, p.name]), im.preset)}</label>
         <label class="field-label">地址<input class="field" data-setting="image.base" value="${esc(im.base)}" inputmode="url" autocapitalize="off" spellcheck="false"></label>
         <label class="field-label">模型<input class="field" data-setting="image.model" value="${esc(im.model)}" placeholder="在服务商控制台里查看模型名" autocapitalize="off" spellcheck="false"></label>
-        ${Pr.preset(Pr.IMAGE_PRESETS, im.preset).protocol === 'gemini' ? '' : `<label class="field-label">尺寸${select('image.size', [['1024x1024', '1024×1024'], ['1536x1024', '1536×1024'], ['2048x2048', '2048×2048']], im.size)}</label>`}
+        ${['gemini', 'dashscope'].includes(Pr.preset(Pr.IMAGE_PRESETS, im.preset).protocol) ? '' : `<label class="field-label">尺寸${select('image.size', [['1024x1024', '1024×1024'], ['1536x1024', '1536×1024'], ['2048x2048', '2048×2048']], im.size)}</label>`}
         ${keyBlock('image')}
       </section>
       <section class="card"><h2>阅读</h2><p class="hint">字放在图片的</p>${seg('reader.textPosition', [['below', '下面'], ['above', '上面']], state.settings.reader.textPosition)}</section>
@@ -268,7 +276,7 @@
         <p class="hint">卸载 App 会删掉手机里的字库、素材和书。换手机或重装之前，先导出一份。</p>
         <div class="row"><button data-action="export">导出备份</button><button data-action="import">从备份恢复</button></div>
       </section>
-      <p class="about">字字故事 0.1.0<br>Key 加密保存在这台手机里，只会发给你填写的服务地址。</p>`;
+      <p class="about">${esc(E.name)} ${VERSION}<br>Key 加密保存在这台手机里，只会发给你填写的服务地址。</p>`;
   }
 
   const VIEWS = {shelf: viewShelf, make: viewMake, words: viewWords, art: viewArt, settings: viewSettings};
@@ -364,18 +372,56 @@
     // The sticker's own size (set when it was made, or by the parent in 素材) wins over what one page said.
     const stickers = page.stickers.map(s => {
       const asset = byId.get(s.asset);
-      return {image: asset && asset.image, at: s.at, size: asset && asset.size || s.size, high: Boolean(s.high)};
+      return {image: asset && asset.image, at: s.at, size: asset && asset.size || s.size, high: Boolean(s.high), spot: s.spot || null};
     }).filter(s => s.image);
     if (!bg && !stickers.length) return null;
     return C.page(bg, stickers);
   }
 
-  async function drawAsset(asset) {
+  /* Run work on each item, at most limit at a time (the native side runs three requests at once). */
+  async function eachLimited(list, limit, work) {
+    let next = 0;
+    await Promise.all(Array.from({length: Math.min(limit, list.length)}, async () => {
+      while (next < list.length) { const i = next++; await work(list[i], i); }
+    }));
+  }
+
+  /* The text model looks at the page's background and the stickers and says where each one stands
+     and how tall it is (ZPrompt.stage); the answer is kept as page.stickers[i].spot. Stickers that
+     have no picture yet are left out and get staged when they do. Throws when the model cannot see
+     pictures or answers nonsense; the page then keeps what it had. */
+  async function stagePage(page, byId) {
+    const bg = page.bg && byId.get(page.bg);
+    const shown = page.stickers.filter(s => byId.get(s.asset) && byId.get(s.asset).image);
+    if (!bg || !bg.image || !shown.length) return;
+    const back = await C.thumbnail(bg.image, 768);
+    const shots = await Promise.all(shown.map(s => C.thumbnail(byId.get(s.asset).image, 256)));
+    const text = P.stage({lines: page.lines, background: bg.name, shown: true, stickers: shown.map((s, i) => {
+      const asset = byId.get(s.asset);
+      return {name: asset.name, prompt: asset.prompt, ratio: shots[i].ratio};
+    })});
+    const content = Pr.withImages(state.settings.text, [{image: back.url}, ...shots.map(shot => ({image: shot.url})), {text}]);
+    const spots = P.parseStage(await chat(P.STAGE_SYSTEM, [{role: 'user', content}], {quick: true}), shown.length);
+    // size: the sticker's size when staged, so a later change in 素材 can scale it (ZCompose.layout).
+    shown.forEach((s, i) => { if (spots[i]) s.spot = {...spots[i], size: byId.get(s.asset).size || null}; });
+  }
+
+  /* Stage pages three at a time; returns how many could not be staged and why the last one failed. */
+  async function stagePages(pages, byId) {
+    let failed = 0, reason = '';
+    if (textProblem()) return {failed, reason};
+    await eachLimited(pages.filter(p => p.bg && p.stickers.length), 3, async page => {
+      try { await stagePage(page, byId); } catch (error) { failed++; reason = error.message; }
+    });
+    return {failed, reason};
+  }
+
+  async function drawAsset(asset, onWait = () => {}) {
     // Stickers from a model that draws real transparency need no cutting; prepareSticker leaves an
     // already transparent picture alone and cuts a white backdrop away otherwise.
     const transparent = asset.kind === 'sticker' && Pr.transparentStickers(state.settings.image);
-    const request = Pr.imageRequest(state.settings.image, P.assetPrompt(asset, {transparent}), asset.kind);
-    const response = await B.request({slot: 'image', ...request});
+    const request = Pr.imageRequest(state.settings.image, P.assetPrompt(asset, {transparent, place: place()}), asset.kind);
+    const response = await Pr.whileBusy(() => B.request({slot: 'image', ...request}), {onWait});
     const out = Pr.imageResult(response.status, response.text);
     let src, objectUrl = null;
     if (out.b64) src = `data:${out.mime || 'image/png'};base64,${out.b64}`;
@@ -386,12 +432,17 @@
     } finally { if (objectUrl) URL.revokeObjectURL(objectUrl); }
   }
 
-  async function recompose(assetId) {
+  /* stage: ask again where stickers stand on pages with a new background or a sticker never staged
+     (older books, or one that had no picture). Off when only a size changed. */
+  async function recompose(assetId, {stage = true} = {}) {
     const byId = new Map(state.assets.map(a => [a.id, a]));
+    const asset = byId.get(assetId);
     const uses = page => page.bg === assetId || page.stickers.some(s => s.asset === assetId);
     for (const book of state.stories) {
-      if (!book.pages.some(uses)) continue;
-      for (const page of book.pages) if (uses(page)) page.picture = await composeFrom(page, byId);
+      const pages = book.pages.filter(uses);
+      if (!pages.length) continue;
+      if (stage && asset) await stagePages(pages.filter(p => asset.kind === 'bg' || p.stickers.some(s => !s.spot)), byId);
+      for (const page of pages) page.picture = await composeFrom(page, byId);
       await state.store.putStory(book);
     }
   }
@@ -403,7 +454,7 @@
     if (m.targetMode === 'pick') targets = [...state.make.picked].filter(t => learning.includes(t));
     else if (m.targetMode === 'random') targets = G.pick(learning, Number(m.count) || 2);
     const custom = m.themeMode === 'custom' && m.theme.trim();
-    return {targets, theme: custom || G.pick(G.THEMES, 1)[0], randomTheme: !custom, pages: Number(m.pages) || 6, textMode: m.textMode, imageMode: m.imageMode};
+    return {targets, theme: custom || G.pick(G.themes(place()), 1)[0], randomTheme: !custom, pages: Number(m.pages) || 6, textMode: m.textMode, imageMode: m.imageMode};
   }
 
   function log(line) {
@@ -411,8 +462,8 @@
     if (state.tab === 'make') render();
   }
 
-  async function chat(system, messages) {
-    const request = Pr.chatRequest(state.settings.text, system, messages);
+  async function chat(system, messages, options = {}) {
+    const request = Pr.chatRequest(state.settings.text, system, messages, options);
     const response = await B.request({slot: 'text', ...request});
     return Pr.chatText(state.settings.text, response.status, response.text);
   }
@@ -423,7 +474,7 @@
     state.make.log = [];
     if (options.textMode === 'paste') {
       state.make.paste = {options, input: '', report: null, loose: null, story: null,
-        prompt: P.forPaste({items: state.items, targets: options.targets, theme: options.theme, pages: options.pages, assets: state.assets, previous: options.previous, script: script()})};
+        prompt: P.forPaste({items: state.items, targets: options.targets, theme: options.theme, pages: options.pages, assets: state.assets, previous: options.previous, script: script(), place: place()})};
       go('make');
       return;
     }
@@ -432,7 +483,7 @@
     go('make');
     log(`这次要练：${options.targets.join('、') || '不指定'}；主题：${options.theme}`);
     try {
-      const result = await G.writeStory({chat, items: state.items, targets: options.targets, theme: options.theme, pages: options.pages, assets: state.assets, previous: options.previous, script: script(), onProgress: log});
+      const result = await G.writeStory({chat, items: state.items, targets: options.targets, theme: options.theme, pages: options.pages, assets: state.assets, previous: options.previous, script: script(), place: place(), onProgress: log});
       if (result.report.ok) showDraft(result.story, result.report, options);
       else { state.make.failure = {result, options}; log('试了几稿，还没有完全只用字库里的字。'); }
     } catch (error) {
@@ -451,26 +502,29 @@
 
   async function finishBook(story, report, options) {
     const plan = G.planAssets(story, state.assets, St.makeId);
-    const fresh = plan.newAssets;
-    if (fresh.length && options.imageMode === 'auto') {
+    const fresh = plan.newAssets, waiting = G.waiting(plan, state.assets), draw = [...fresh, ...waiting];
+    if (draw.length && options.imageMode === 'auto') {
       if (imageProblem()) log(imageProblem());
       else {
-        // Three at a time: the native side runs three requests in parallel.
-        log(`画 ${fresh.length} 张新图：${fresh.map(a => a.name).join('、')}……`);
-        let next = 0, done = 0;
-        const worker = async () => {
-          while (next < fresh.length) {
-            const asset = fresh[next++];
-            try { await drawAsset(asset); await state.store.putAsset(asset); log(`画好了「${asset.name}」（${++done}/${fresh.length}）`); }
-            catch (error) { done++; log(`「${asset.name}」没画成：${error.message}`); }
-          }
-        };
-        await Promise.all(Array.from({length: Math.min(3, fresh.length)}, worker));
+        log(`画 ${draw.length} 张图：${draw.map(a => a.name).join('、')}……`);
+        let done = 0;
+        await eachLimited(draw, 3, async asset => {
+          const busy = ms => log(`图片服务有点忙，${Math.round(ms / 1000)} 秒后再画「${asset.name}」……`);
+          try { await drawAsset(asset, busy); await state.store.putAsset(asset); log(`画好了「${asset.name}」（${++done}/${draw.length}）`); }
+          catch (error) { done++; log(`「${asset.name}」没画成：${error.message}`); }
+        });
+        // Older books that use a picture drawn just now get it too, where they had left it out.
+        for (const asset of waiting) if (asset.image) await recompose(asset.id, {stage: false});
       }
       state.assets = await state.store.assets();
     }
-    log('拼图……');
     const byId = new Map([...state.assets, ...fresh].map(a => [a.id, a]));
+    if (!textProblem() && plan.pages.some(p => p.bg && p.stickers.length)) {
+      log('看着背景摆位置……');
+      const {failed, reason} = await stagePages(plan.pages, byId);
+      if (failed) log(`有 ${failed} 页没摆成（${reason}），这几页用默认位置。`);
+    }
+    log('拼图……');
     const pages = [];
     for (const page of plan.pages) pages.push({...page, picture: await composeFrom(page, byId)});
     const book = {id: St.makeId('book'), title: story.title, createdAt: new Date().toISOString(), theme: options.theme,
@@ -494,7 +548,7 @@
     const book = state.reader.book;
     const options = {...state.reader.options, previous: {title: book.title, lines: book.pages.flatMap(p => p.lines)}};
     closeReader();
-    if (options.randomTheme) options.theme = G.pick(G.THEMES, 1)[0];
+    if (options.randomTheme) options.theme = G.pick(G.themes(place()), 1)[0];
     startMake(options);
   }
 
@@ -525,7 +579,9 @@
     const [group, key] = path.split('.');
     const value = number ? Number(raw) : raw;
     const settings = state.settings;
-    if (path === 'text.preset') {
+    if (path === 'place') {
+      settings.place = St.PLACES.includes(value) ? value : 'hk';
+    } else if (path === 'text.preset') {
       const p = Pr.preset(Pr.TEXT_PRESETS, value);
       settings.text = {preset: p.id, base: p.base, model: p.model};
     } else if (path === 'image.preset') {
@@ -569,10 +625,13 @@
     async 'book-recompose'(el) {
       closeSheet();
       const book = state.stories.find(b => b.id === el.dataset.id), byId = new Map(state.assets.map(a => [a.id, a]));
+      if (!textProblem()) toast('看着背景重新摆位置……');
+      const {failed, reason} = await stagePages(book.pages, byId);
       for (const page of book.pages) page.picture = await composeFrom(page, byId);
       await state.store.putStory(book);
       render();
-      toast('拼好了');
+      // A page that could not be staged again keeps the spots it had.
+      toast(failed ? `拼好了。有 ${failed} 页没能重新摆（${reason}），这几页没变。` : '拼好了');
     },
     async 'book-delete'(el) {
       const book = state.stories.find(b => b.id === el.dataset.id);
@@ -662,7 +721,7 @@
     async 'word-delete'(el) { await state.store.removeItem(el.dataset.id); closeSheet(); await reload(); render(); },
 
     'art-kind': el => { state.artKind = el.dataset.value; render(); },
-    async 'art-copy'(el) { const asset = state.assets.find(a => a.id === el.dataset.id); toast(await B.copy(P.assetPrompt(asset, {transparent: asset.kind === 'sticker' && Pr.transparentStickers(state.settings.image)})) ? '已复制描述，拿去生成图片后再导入' : '复制失败'); },
+    async 'art-copy'(el) { const asset = state.assets.find(a => a.id === el.dataset.id); toast(await B.copy(P.assetPrompt(asset, {transparent: asset.kind === 'sticker' && Pr.transparentStickers(state.settings.image), place: place()})) ? '已复制描述，拿去生成图片后再导入' : '复制失败'); },
     'art-import': el => { closeSheet(); state.importTarget = el.dataset.id; $('#file-image').click(); },
     async 'art-draw'(el) {
       const asset = state.assets.find(a => a.id === el.dataset.id);
@@ -706,7 +765,7 @@
       for (const button of el.parentElement.children) button.classList.toggle('on', button === el);
       await state.store.putAsset(asset);
       await reload();
-      await recompose(asset.id);
+      await recompose(asset.id, {stage: false});
       await reload();
       render();
       toast('改好了，用到它的书已经重新拼图');
@@ -748,13 +807,16 @@
     },
 
     async 'save-key'(el) {
-      const slot = el.dataset.slot, input = $(`#key-${slot}`);
-      const error = B.setKey(slot, state.settings[slot].base, input.value);
+      const slot = el.dataset.slot, input = $(`#key-${slot}`), value = input.value;
       input.value = '';
+      const error = B.setKey(slot, state.settings[slot].base, value);
       if (error) { toast(error); return; }
+      // Text and image at the same service (Gemini, Qwen) use one key: fill the other box too while it is empty.
+      const other = slot === 'text' ? 'image' : 'text', here = origin(state.settings[slot].base);
+      const both = !state.keys[other] && here && origin(state.settings[other].base) === here && !B.setKey(other, state.settings[other].base, value);
       state.keys = B.keyInfo();
       render();
-      toast('Key 已保存');
+      toast(both ? 'Key 已保存，文字和图片都用这个 Key' : 'Key 已保存');
     },
     async 'delete-key'(el) {
       if (!await ask('删除这个 Key？之后需要重新填写。', '删除', true)) return;
@@ -846,6 +908,8 @@
     try {
       state.store = St.create(St.indexed());
       await reload();
+      const lost = state.store.unreadable(), books = lost.stories || 0, pictures = lost.assets || 0;
+      if (books || pictures) toast(`有${books ? ` ${books} 本书` : ''}${books && pictures ? '和' : ''}${pictures ? ` ${pictures} 个素材` : ''}读不出来（可能是保存时手机突然关机），先跳过了，其他的都在。`);
     } catch (error) { toast(error.message); }
     render();
   })();

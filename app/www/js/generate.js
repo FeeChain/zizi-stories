@@ -1,8 +1,14 @@
 'use strict';
 /* Write -> check -> repair. The model writes; plain code decides whether a child can read it. */
 const ZGenerate = ((H, P) => {
-  // Hong Kong life. Only inspiration: the characters in the library decide what can be written.
-  const THEMES = ['坐港铁', '坐巴士', '坐叮叮车', '坐渡海小轮', '去茶餐厅', '去街市买菜', '去公园', '去游乐场', '去海滩', '去爬山', '下雨了', '过生日', '捉迷藏', '晚上睡觉', '看小动物', '找朋友', '搭积木', '在家里'];
+  // Daily life in each place (see ZPrompt.PLACES). Only inspiration: the characters in the library
+  // decide what can be written.
+  const THEMES_BY_PLACE = {
+    hk: ['坐港铁', '坐巴士', '坐叮叮车', '坐渡海小轮', '去茶餐厅', '去街市买菜', '去公园', '去游乐场', '去海滩', '去爬山', '下雨了', '过生日', '捉迷藏', '晚上睡觉', '看小动物', '找朋友', '搭积木', '在家里'],
+    gz: ['坐地铁', '坐公交车', '去喝早茶', '去菜市场买菜', '去越秀公园', '去动物园', '去游乐场', '在珠江边散步', '坐船游珠江', '看广州塔', '逛花市', '下雨了', '过生日', '捉迷藏', '晚上睡觉', '看小动物', '找朋友', '搭积木', '在家里'],
+  };
+  const THEMES = THEMES_BY_PLACE.hk;
+  const themes = place => THEMES_BY_PLACE[place] || THEMES;
 
   function pick(list, n, random = Math.random) {
     const pool = [...list];
@@ -17,7 +23,7 @@ const ZGenerate = ((H, P) => {
    * chat(system, messages) -> Promise<string>. Strict tries use only the library; if none passes,
    * loose tries may also borrow high-frequency characters (WANNENG) the library does not have.
    */
-  async function writeStory({chat, items, targets = [], theme = '', pages = 4, assets = [], previous = null, script = 'hans', strictTries = 3, looseTries = 2, onProgress = () => {}}) {
+  async function writeStory({chat, items, targets = [], theme = '', pages = 4, assets = [], previous = null, script = 'hans', place = 'hk', strictTries = 3, looseTries = 2, onProgress = () => {}}) {
     const known = new Set(items.map(item => item.text));
     const extra = H.wanneng(script).filter(ch => !known.has(ch));
     const phases = [{extra: [], tries: strictTries, label: '只用字库'}];
@@ -28,7 +34,7 @@ const ZGenerate = ((H, P) => {
       for (let i = 0; i < phase.tries; i++) {
         attempt++;
         onProgress(`第 ${attempt} 稿（${phase.label}）……`);
-        const text = await chat(P.SYSTEM, messages);
+        const text = await chat(P.system(place), messages);
         let story = null, report;
         try {
           story = P.parse(text);
@@ -96,6 +102,15 @@ const ZGenerate = ((H, P) => {
     return {pages, newAssets: [...created.values()]};
   }
 
-  return {THEMES, pick, writeStory, planAssets};
+  /* Library assets the book uses that still have no picture (they sit under 「待补图」), in the order
+     the pages first use them. They are drawn along with the new ones: a page leaves out a sticker
+     with no picture, so without this a reused boy or mother silently went missing from the book. */
+  function waiting(plan, assets) {
+    const byId = new Map(assets.map(a => [a.id, a]));
+    const ids = new Set(plan.pages.flatMap(page => [page.bg, ...page.stickers.map(s => s.asset)]).filter(Boolean));
+    return [...ids].map(id => byId.get(id)).filter(a => a && !a.image);
+  }
+
+  return {THEMES, themes, pick, writeStory, planAssets, waiting};
 })(typeof ZHan !== 'undefined' ? ZHan : require('./han.js'), typeof ZPrompt !== 'undefined' ? ZPrompt : require('./prompt.js'));
 if (typeof module !== 'undefined') module.exports = ZGenerate;
