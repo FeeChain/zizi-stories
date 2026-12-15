@@ -118,8 +118,8 @@ jobs:
           for edition in $TODO; do
             case $edition in
               # The Hong Kong app stays the repository's "Latest" release; the Guangzhou app never takes it.
-              hk) tag="v$VERSION"; apk="build/android/zizi-stories-$VERSION.apk"; title="字字故事 $VERSION"; notes="android/notes/$VERSION.md"; latest=--latest ;;
-              gz) tag="guangzhou-v$VERSION"; apk="build/android-gz/zizi-stories-guangzhou-$VERSION.apk"; title="字字故事·广州 $VERSION"; notes="android/notes/guangzhou/$VERSION.md"; latest=--latest=false ;;
+              hk) tag="v$VERSION"; apk="build/android/zizi-stories-$VERSION.apk"; title="字字故事 $VERSION · Gemini 版"; notes="android/notes/$VERSION.md"; latest=--latest ;;
+              gz) tag="guangzhou-v$VERSION"; apk="build/android-gz/zizi-stories-guangzhou-$VERSION.apk"; title="字字故事 $VERSION · 千问版"; notes="android/notes/guangzhou/$VERSION.md"; latest=--latest=false ;;
             esac
             [ -n "$pre" ] && latest=
             mkdir "dist-$edition"

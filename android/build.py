@@ -30,7 +30,7 @@ env = os.environ.copy()
 def required_path(value, name):
     path = Path(value).expanduser() if value else None
     if path is None or not path.exists():
-        raise SystemExit('Set %s to an installed tool path (see README).' % name)
+        raise SystemExit('Set %s to an installed tool path (see DEVELOPMENT.md).' % name)
     return path.resolve()
 
 

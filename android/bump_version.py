@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Raise the app version and write the release notes, all in one place.
 
-  python3 android/bump_version.py 0.2.0 --note "用户会看到的变化" [--note "再一条"] [--gz-note "广州版的变化"]
+  python3 android/bump_version.py 0.2.0 --note "用户会看到的变化" [--note "再一条"] [--gz-note "千问版的变化"]
 
 The version lives only in android/AndroidManifest.xml (versionName; versionCode goes up by one) and is
-copied to package.json and to the line under 「设置」 in app/www/js/app.js. The notes go to android/notes/<version>.md
-(the Hong Kong app's release) and android/notes/guangzhou/<version>.md (the Guangzhou app's release; --gz-note,
+copied to package.json, to the line under 「设置」 in app/www/js/app.js and to the two download links in README.md. The notes go to android/notes/<version>.md
+(the Gemini app's release) and android/notes/guangzhou/<version>.md (the Qwen app's release; --gz-note,
 or the same notes when there is none).
 """
 import argparse, json, re
@@ -22,6 +22,12 @@ if not re.fullmatch(r'\d+\.\d+\.\d+(-(preview|alpha|beta|rc)(\.?\d+)?)?', args.v
     raise SystemExit('版本号要写成 0.2.0 或 0.2.0-beta 这样。')
 if not args.note:
     raise SystemExit('至少写一条 --note，说明这一版有什么变化。')
+
+readme = root / 'README.md'
+linked_readme, linked = re.subn(r'(releases/download/(?:guangzhou-)?v)[^/]+(/zizi-stories(?:-guangzhou)?-)[^/]+?(\.apk)',
+                                lambda m: m.group(1) + args.version + m.group(2) + args.version + m.group(3), readme.read_text(encoding='utf-8'))
+if linked != 2:
+    raise SystemExit(f'README.md 里应该有两个下载链接，找到 {linked} 个。')
 
 manifest = root / 'android/AndroidManifest.xml'
 text = manifest.read_text(encoding='utf-8')
@@ -44,6 +50,8 @@ source, shown = re.subn(r"const VERSION = '[^']*';", f"const VERSION = '{args.ve
 if shown != 1:
     raise SystemExit('app.js 里没有找到「设置」下面的版本号。')
 app.write_text(source, encoding='utf-8')
+
+readme.write_text(linked_readme, encoding='utf-8')
 
 written = []
 for folder, install, lines in [('android/notes', 'INSTALL.md', args.note), ('android/notes/guangzhou', 'INSTALL-guangzhou.md', args.gz_note or args.note)]:
